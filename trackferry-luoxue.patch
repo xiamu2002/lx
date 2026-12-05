@@ -1730,7 +1730,7 @@ diff --git a/web/src/story.ts b/web/src/story.ts
 index b317ceb..aeef096 100644
 --- a/web/src/story.ts
 +++ b/web/src/story.ts
-@@ -69,7 +69,7 @@ export function phase(s: Story, t: number): string {
+@@ -72,7 +72,7 @@ export function phase(s: Story, t: number): string {
      if (v.some((x) => x.layer?.opinion)) return '曲库里有同名歌，正在问原唱是谁';
      return v.length && s.visits.length ? `正在问${v.map((x) => stopLabel[x.name]).join('和')}` : '正在想';
    }
