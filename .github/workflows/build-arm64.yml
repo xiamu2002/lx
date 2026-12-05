@@ -106,3 +106,5 @@ jobs:
 # Rebuild after correcting diff context prefixes.
 
 # Retry with explicit context lines.
+
+# Rebuild using exact upstream line numbers.
