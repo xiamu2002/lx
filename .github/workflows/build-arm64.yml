@@ -100,3 +100,5 @@ jobs:
           retention-days: 30
 
 # Rebuild after correcting the API's LX manager wiring.
+
+# Re-run after fixing unified-diff hunk lengths.
