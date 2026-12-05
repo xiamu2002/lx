@@ -22,6 +22,7 @@ jobs:
           repository: madrays/trackferry
           ref: v1.18.0
           path: upstream
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -41,9 +42,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(tr -d '[:space:]' < upstream/VERSION)" = "1.18.0"
-          git -C upstream apply --check ../trackferry-luoxue.patch
-          git -C upstream apply ../trackferry-luoxue.patch
-          echo "Patch applied to official v1.18.0 source."
+          git -C upstream apply --3way ../trackferry-luoxue.patch
+          git -C upstream diff --check
+          if git -C upstream diff --name-only --diff-filter=U | grep -q .; then
+            echo "Unresolved three-way merge conflicts in Luoxue patch."
+            exit 1
+          fi
+          echo "Luoxue patch merged into official v1.18.0 source."
 
       - name: Build web assets and run frontend tests
         working-directory: upstream/web
