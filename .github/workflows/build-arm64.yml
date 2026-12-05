@@ -1,0 +1,87 @@
+name: TrackFerry 1.17.0 ARM64 + Luoxue
+
+on:
+  push:
+    branches:
+      - trackferry-arm64-build
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout build workspace
+        uses: actions/checkout@v4
+
+      - name: Checkout official TrackFerry v1.17.0
+        uses: actions/checkout@v4
+        with:
+          repository: madrays/trackferry
+          ref: v1.17.0
+          path: upstream
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: upstream/web/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: upstream/go.sum
+
+      - name: Verify and apply Luoxue patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(tr -d '[:space:]' < upstream/VERSION)" = "1.17.0"
+          git -C upstream apply --check ../trackferry-luoxue.patch
+          git -C upstream apply ../trackferry-luoxue.patch
+          echo "Patch applied to official v1.17.0 source."
+
+      - name: Build web assets and run frontend tests
+        working-directory: upstream/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+
+      - name: Run Go tests
+        working-directory: upstream
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          go version
+          go test ./...
+
+      - name: Cross-compile Linux ARM64
+        working-directory: upstream
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: arm64
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist
+          go build -trimpath -ldflags '-s -w -X main.version=1.17.0 -X main.commit=luoxue -X main.repo=madrays/trackferry' -o ../dist/trackferry-arm64-luoxue ./cmd/trackferry
+          chmod 755 ../dist/trackferry-arm64-luoxue
+          file ../dist/trackferry-arm64-luoxue
+          readelf -h ../dist/trackferry-arm64-luoxue | grep -E 'Class:|Machine:'
+          sha256sum ../dist/trackferry-arm64-luoxue > ../dist/SHA256SUMS.txt
+          cp ../deploy-arm64.sh ../dist/
+          cp ../README-build.txt ../dist/README.txt
+
+      - name: Upload ARM64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: trackferry-1.17.0-luoxue-linux-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
