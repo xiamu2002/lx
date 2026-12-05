@@ -27,47 +27,12 @@ index 9305a32..81b4e31 100644
  	// Online songs once shown stay playable by their key: across restarts, and long after the search.
  	sources.Remember = func(songs map[string]online.Saved) {
  		rows := make(map[string]string, len(songs))
-@@ -703,1 +714,1 @@ func serve() error {
+@@ -700,5 +711,5 @@ func serve() error {
+ 	options := api.Options{
+ 		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
+ 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
 -		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
 +		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, LX: lxm, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
-diff --git a/internal/api/api.go b/internal/api/api.go
-index 8e6cc59..7a2b22c 100644
---- a/internal/api/api.go
-+++ b/internal/api/api.go
-@@ -32,6 +32,7 @@ import (
- 	"trackferry/internal/library"
- 	"trackferry/internal/lists"
- 	"trackferry/internal/live"
-+	"trackferry/internal/lx"
- 	"trackferry/internal/observe"
- 	"trackferry/internal/online"
- 	"trackferry/internal/routing"
-@@ -83,2 +83,3 @@ type Options struct {
- 	Router                        *routing.Router
-+	LX                            *lx.Manager // 落雪音源 scripts, as a fallback address keeper
- 	Lists                         *lists.Service    // nil: no favourites or playlists
-@@ -378,6 +380,10 @@ func (s *Server) Handler() http.Handler {
- 			authed("PUT /api/comments/settings", s.commentsSave)
- 		}
- 		authed("PUT /api/sources/quality", s.qualityUpdate)
-+		if s.LX != nil {
-+			authed("GET /api/sources/luoxue", s.lxStatus)
-+			authed("PUT /api/sources/luoxue", s.lxSave)
-+		}
- 		authed("PUT /api/library/fill", s.fillUpdate)
- 		authed("GET /api/online/lyrics", s.onlineLyrics)
- 		if s.Netease != nil {
-@@ -824,13 +830,33 @@ func (s *Server) devicesSync(w http.ResponseWriter, r *http.Request) {
- 
- func (s *Server) deviceUpdate(w http.ResponseWriter, r *http.Request) {
- 	var req struct {
--		Mode string  `json:"mode"`
--		Hush *string `json:"hush"`
--		MP3  *bool   `json:"mp3"`
-+		Mode   string  `json:"mode"`
-+		Hush   *string `json:"hush"`
-+		MP3    *bool   `json:"mp3"`
-+		Strict *bool   `json:"strict"`
  	}
  	if !readJSON(w, r, &req) {
  		return
