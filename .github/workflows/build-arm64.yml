@@ -104,3 +104,5 @@ jobs:
 # Re-run after fixing unified-diff hunk lengths.
 
 # Rebuild after correcting diff context prefixes.
+
+# Retry with explicit context lines.
