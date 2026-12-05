@@ -1753,7 +1753,10 @@ diff --git a/internal/api/api.go b/internal/api/api.go
 +	LX                            *lx.Manager       // optional 落雪 full-address fallback
  	Hooks                         *hooks.Service    // nil: no event push
 
-@@ -379,6 +381,7 @@
+diff --git a/internal/api/api.go b/internal/api/api.go
+--- a/internal/api/api.go
++++ b/internal/api/api.go
+@@ -379,6 +379,7 @@
  		authed("GET /api/charts", s.charts)
  		authed("GET /api/charts/{platform}", s.chartsOf)
  		authed("POST /api/charts/{platform}/{key}/save", s.chartSave)
