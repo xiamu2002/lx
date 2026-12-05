@@ -40,34 +40,11 @@ jobs:
       - name: Verify and apply Luoxue patch
         shell: bash
         run: |
-          set +e
-          git -C upstream apply --reject --whitespace=nowarn ../trackferry-luoxue.patch
-          rc=$?
-          set -e
-          echo "$rc" > patch-apply-status.txt
-          exit "$rc"
-
-      - name: Save patch diagnostics
-        if: always()
-        shell: bash
-        run: |
-          mkdir -p patch-diagnostics
-          cp patch-apply-status.txt patch-diagnostics/ 2>/dev/null || true
-          find upstream -name '*.rej' -print > patch-diagnostics/reject-files.txt || true
-          while IFS= read -r f; do
-            [ -f "$f" ] || continue
-            echo "===== $f =====" >> patch-diagnostics/rejects.txt
-            cat "$f" >> patch-diagnostics/rejects.txt
-            echo >> patch-diagnostics/rejects.txt
-          done < patch-diagnostics/reject-files.txt
-
-      - name: Upload patch diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: trackferry-v1.18-patch-diagnostics-final
-          path: patch-diagnostics/
-          if-no-files-found: warn
+          set -euo pipefail
+          test "$(tr -d '[:space:]' < upstream/VERSION)" = "1.18.0"
+          git -C upstream apply --check ../trackferry-luoxue.patch
+          git -C upstream apply ../trackferry-luoxue.patch
+          echo "Patch applied to official v1.18.0 source."
 
       - name: Build web assets and run frontend tests
         working-directory: upstream/web
