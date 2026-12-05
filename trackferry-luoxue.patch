@@ -1,0 +1,1783 @@
+diff --git a/cmd/trackferry/main.go b/cmd/trackferry/main.go
+index 9305a32..81b4e31 100644
+--- a/cmd/trackferry/main.go
++++ b/cmd/trackferry/main.go
+@@ -41,6 +41,7 @@ import (
+ 	"trackferry/internal/lists"
+ 	"trackferry/internal/live"
+ 	"trackferry/internal/logx"
++	"trackferry/internal/lx"
+ 	"trackferry/internal/mediasrv"
+ 	"trackferry/internal/observe"
+ 	"trackferry/internal/online"
+@@ -438,6 +439,16 @@ func serve() error {
+ 	}
+ 	go netease.Run(ctx)
+ 	sources := online.New(log, client, &online.Kuwo{Client: client}, &online.Kugou{Client: client}, &online.Migu{Client: client}, netease)
++	// 落雪音源：只补完整播放地址，不参与搜索；脚本放在 data/lx.json 指到的目录里。
++	lxm := lx.New(log, filepath.Join(cfg.DataDir, "lx.json"))
++	if err := lxm.Load(ctx); err != nil {
++		log.Warn("落雪音源　没起来", "原因", err)
++	}
++	sources.SetFallback(lxm)
++	if lxm.Settings().Dir != "" {
++		sources.SetEnabled("luoxue", true) // a configured source starts on; the saved switch can turn it off
++	}
++	defer lxm.Close()
+ 	// Online songs once shown stay playable by their key: across restarts, and long after the search.
+ 	sources.Remember = func(songs map[string]online.Saved) {
+ 		rows := make(map[string]string, len(songs))
+@@ -685,7 +696,7 @@ func serve() error {
+ 	options := api.Options{
+ 		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
+ 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
+-		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
++		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, LX: lxm, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
+ 	}
+ 	if tvEndpoint != nil {
+ 		defer tvEndpoint.Close()
+diff --git a/internal/api/api.go b/internal/api/api.go
+index 8e6cc59..7a2b22c 100644
+--- a/internal/api/api.go
++++ b/internal/api/api.go
+@@ -32,6 +32,7 @@ import (
+ 	"trackferry/internal/library"
+ 	"trackferry/internal/lists"
+ 	"trackferry/internal/live"
++	"trackferry/internal/lx"
+ 	"trackferry/internal/observe"
+ 	"trackferry/internal/online"
+ 	"trackferry/internal/routing"
+@@ -78,6 +79,7 @@ type Options struct {
+ 	Spaces        []Space         // the other things kept in the data folder, for the storage page
+ 	Space         *space.Budget   // the one limit every cache shares; nil: none
+ 	Router        *routing.Router
++	LX            *lx.Manager // 落雪音源 scripts, as a fallback address keeper
+ 	Lists         *lists.Service    // nil: no favourites or playlists
+ 	Subsonic      *subsonic.Manager // the music servers people added, as online platforms
+ 	MediaServers  []MediaServer     // Navidrome, Jellyfin, Emby: servers that can provide the library
+@@ -378,6 +380,10 @@ func (s *Server) Handler() http.Handler {
+ 			authed("PUT /api/comments/settings", s.commentsSave)
+ 		}
+ 		authed("PUT /api/sources/quality", s.qualityUpdate)
++		if s.LX != nil {
++			authed("GET /api/sources/luoxue", s.lxStatus)
++			authed("PUT /api/sources/luoxue", s.lxSave)
++		}
+ 		authed("PUT /api/library/fill", s.fillUpdate)
+ 		authed("GET /api/online/lyrics", s.onlineLyrics)
+ 		if s.Netease != nil {
+@@ -824,13 +830,33 @@ func (s *Server) devicesSync(w http.ResponseWriter, r *http.Request) {
+ 
+ func (s *Server) deviceUpdate(w http.ResponseWriter, r *http.Request) {
+ 	var req struct {
+-		Mode string  `json:"mode"`
+-		Hush *string `json:"hush"`
+-		MP3  *bool   `json:"mp3"`
++		Mode   string  `json:"mode"`
++		Hush   *string `json:"hush"`
++		MP3    *bool   `json:"mp3"`
++		Strict *bool   `json:"strict"`
+ 	}
+ 	if !readJSON(w, r, &req) {
+ 		return
+ 	}
++	if req.Strict != nil {
++		id := r.PathValue("id")
++		if err := s.Store.SetDeviceStrict(r.Context(), id, *req.Strict); err != nil {
++			writeError(w, http.StatusInternalServerError, "internal", err.Error())
++			return
++		}
++		d, err := s.Store.Device(r.Context(), id)
++		if errors.Is(err, store.ErrNotFound) {
++			writeError(w, http.StatusNotFound, "no_device", "没有这台音箱")
++			return
++		}
++		if err != nil {
++			writeError(w, http.StatusInternalServerError, "internal", err.Error())
++			return
++		}
++		s.Log.Info("音箱　严格接管", "音箱", d.Name, "开", *req.Strict)
++		writeJSON(w, http.StatusOK, s.deviceView(d))
++		return
++	}
+ 	if req.Hush != nil {
+ 		s.deviceHush(w, r, *req.Hush)
+ 		return
+diff --git a/internal/api/library.go b/internal/api/library.go
+index d116dfe..e87e0b2 100644
+--- a/internal/api/library.go
++++ b/internal/api/library.go
+@@ -22,7 +22,7 @@ import (
+ func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
+ 	writeJSON(w, http.StatusOK, map[string]any{"library": s.Library.Status(), "sources": s.Router.Online.Health(),
+ 		"every_minutes": s.Library.Every(r.Context()), "quality": s.Router.Quality(), "folder": s.folder(),
+-		"use": s.Library.Sources(r.Context()), "fill": s.fillStatus(r.Context()),
++		"use": s.Library.Sources(r.Context()), "fill": s.fillStatus(r.Context()), "lx": s.lxHealth(),
+ 		// ffmpeg is there: every song can be made smaller. Without it only library servers convert their own.
+ 		"ffmpeg": s.Stream != nil && s.Stream.FFmpeg(), "server_mp3": s.serverMP3(), "cast_mp3": s.castMP3(r.Context())})
+ }
+diff --git a/internal/api/lx.go b/internal/api/lx.go
+new file mode 100644
+index 0000000..0f663a7
+--- /dev/null
++++ b/internal/api/lx.go
+@@ -0,0 +1,41 @@
++package api
++
++import "net/http"
++
++// lxHealth is nil when the 落雪 fallback is not part of this build.
++func (s *Server) lxHealth() any {
++	if s.LX == nil {
++		return nil
++	}
++	return s.LX.Health()
++}
++
++// lxStatus is what the settings page reads before showing the 落雪 card.
++func (s *Server) lxStatus(w http.ResponseWriter, r *http.Request) {
++	writeJSON(w, http.StatusOK, map[string]any{"lx": s.lxHealth()})
++}
++
++// lxSave stores the script directory and restarts the sidecar; an invalid directory is
++// reported through the health object rather than by refusing to save the choice.
++func (s *Server) lxSave(w http.ResponseWriter, r *http.Request) {
++	var req struct {
++		Dir     string `json:"dir"`
++		Node    string `json:"node"`
++		Enabled *bool  `json:"enabled"`
++	}
++	if !readJSON(w, r, &req) {
++		return
++	}
++	if s.LX != nil {
++		if err := s.LX.Configure(r.Context(), req.Dir, req.Node); err != nil {
++			s.Log.Warn("落雪音源　保存后没起来", "原因", err)
++		}
++	}
++	if req.Enabled != nil && s.Router != nil {
++		if _, err := s.Router.SetSource(r.Context(), s.Store, "luoxue", *req.Enabled); err != nil {
++			writeError(w, http.StatusInternalServerError, "internal", err.Error())
++			return
++		}
++	}
++	writeJSON(w, http.StatusOK, map[string]any{"lx": s.lxHealth()})
++}
+diff --git a/internal/lx/bridge.js b/internal/lx/bridge.js
+new file mode 100644
+index 0000000..29fd2ad
+--- /dev/null
++++ b/internal/lx/bridge.js
+@@ -0,0 +1,446 @@
++#!/usr/bin/env node
++'use strict';
++// TrackFerry <-> LX Music custom-source bridge.
++//
++// Loads every *.js in --dir as an LX custom source (each in its own VM context),
++// then serves a tiny local JSON API for the Go side:
++//
++//   GET  /health                 -> {ready, scripts, sources, errors}
++//   POST /resolve {source,id,title,artist,album,duration_ms,quality}
++//                                -> {url, script} | {error}
++//
++// Only the owner's own scripts are loaded; they are trusted the same way LX trusts them.
++// The bridge binds 127.0.0.1 and requires --token on /resolve.
++
++const fs = require('fs');
++const path = require('path');
++const vm = require('vm');
++const http = require('http');
++const https = require('https');
++const crypto = require('crypto');
++const zlib = require('zlib');
++const { URL, URLSearchParams } = require('url');
++
++function arg(name, def) {
++  const i = process.argv.indexOf('--' + name);
++  return i >= 0 && process.argv[i + 1] !== undefined ? process.argv[i + 1] : def;
++}
++
++const DIR = arg('dir', '');
++const PORT = Number(arg('port', '0'));
++const TOKEN = arg('token', '');
++const LOAD_TIMEOUT = Number(arg('load-timeout', '25000'));
++const RESOLVE_TIMEOUT = Number(arg('resolve-timeout', '20000'));
++
++const log = (...a) => console.error('[lx]', ...a);
++
++/** @type {{file:string,name:string,version:string,request:Function|null,sources:Object,error:string,ready:boolean}[]} */
++const scripts = [];
++let loading = true;
++let ready = false;
++let ok = 0;
++let failed = 0;
++let lastMS = 0;
++let lastAt = 0;
++let lastError = '';
++
++function headerInfo(code, fallbackName) {
++  const out = { name: fallbackName, description: '', version: '', author: '', homepage: '' };
++  const head = code.slice(0, 4096);
++  const re = /^\s*\*?\s*@(name|description|version|author|homepage)\s+(.+)$/gm;
++  let m;
++  while ((m = re.exec(head))) {
++    const k = m[1];
++    const v = m[2].trim();
++    if (v && !out[k]) out[k] = v;
++  }
++  return out;
++}
++
++function withTimeout(p, ms, what) {
++  return new Promise((resolve, reject) => {
++    const t = setTimeout(() => reject(new Error((what || '操作') + '超时')), ms);
++    Promise.resolve(p).then(
++      (v) => { clearTimeout(t); resolve(v); },
++      (e) => { clearTimeout(t); reject(e); }
++    );
++  });
++}
++
++function lxRequest(target, options, callback) {
++  options = options || {};
++  let settled = false;
++  const done = (err, resp, body) => {
++    if (settled) return;
++    settled = true;
++    callback(err, resp, body);
++  };
++  let u;
++  try {
++    u = new URL(target);
++  } catch (e) {
++    done(e);
++    return () => {};
++  }
++  const mod = u.protocol === 'https:' ? https : http;
++  const method = (options.method || 'GET').toUpperCase();
++  const headers = { ...(options.headers || {}) };
++  let body = options.body;
++  if (options.form && typeof options.form === 'object') {
++    body = new URLSearchParams(options.form).toString();
++    if (!headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'application/x-www-form-urlencoded';
++  }
++  if (body !== undefined && body !== null) {
++    if (typeof body !== 'string' && !Buffer.isBuffer(body)) body = JSON.stringify(body);
++    if (!headers['Content-Length'] && !headers['content-length']) headers['Content-Length'] = Buffer.byteLength(body);
++  }
++  const req = mod.request(
++    u,
++    { method, headers, timeout: options.timeout || 15000 },
++    (res) => {
++      const chunks = [];
++      res.on('data', (c) => chunks.push(c));
++      res.on('end', () => {
++        const raw = Buffer.concat(chunks);
++        const text = raw.toString('utf8');
++        done(null, { statusCode: res.statusCode, headers: res.headers, body: text, raw, bytes: raw.length }, text);
++      });
++    }
++  );
++  req.on('timeout', () => req.destroy(new Error('请求超时')));
++  req.on('error', (e) => done(e));
++  if (body !== undefined && body !== null) req.write(body);
++  req.end();
++  return () => {
++    try { req.destroy(); } catch (_) {}
++  };
++}
++
++function makeUtils() {
++  return {
++    buffer: {
++      from: (...a) => Buffer.from(...a),
++      bufToString: (b, fmt) => Buffer.from(b).toString(fmt),
++    },
++    crypto: {
++      md5: (s) => crypto.createHash('md5').update(s).digest('hex'),
++      randomBytes: (n) => crypto.randomBytes(Number(n) || 16).toString('hex'),
++      aesEncrypt: (buf, mode, key, iv) => {
++        const c = crypto.createCipheriv(mode, key, iv);
++        return Buffer.concat([c.update(buf), c.final()]);
++      },
++      rsaEncrypt: (buf, key) =>
++        crypto.publicEncrypt({ key, padding: crypto.constants.RSA_PKCS1_PADDING }, buf),
++    },
++    zlib: {
++      inflate: (b) => new Promise((res, rej) => zlib.inflate(b, (e, r) => (e ? rej(e) : res(r)))),
++      deflate: (b) => new Promise((res, rej) => zlib.deflate(b, (e, r) => (e ? rej(e) : res(r)))),
++    },
++  };
++}
++
++async function loadOne(file) {
++  const code = fs.readFileSync(file, 'utf8');
++  const info = headerInfo(code, path.basename(file, '.js'));
++  const entry = { file, name: info.name, version: info.version, request: null, sources: {}, error: '', ready: false };
++  let resolveInited;
++  let initedData = null;
++  const inited = new Promise((r) => (resolveInited = r));
++
++  const sandbox = {
++    console,
++    Buffer,
++    fetch: (...a) => fetch(...a),
++    btoa: (s) => Buffer.from(String(s), 'binary').toString('base64'),
++    atob: (s) => Buffer.from(String(s), 'base64').toString('binary'),
++    TextDecoder,
++    TextEncoder,
++    URL,
++    URLSearchParams,
++    AbortController,
++    setTimeout,
++    clearTimeout,
++    setInterval,
++    clearInterval,
++    setImmediate,
++    queueMicrotask,
++    process: { env: {}, platform: process.platform, version: process.version, nextTick: process.nextTick },
++    performance,
++    crypto: crypto.webcrypto,
++    require: (m) => {
++      if (m === 'crypto') return crypto;
++      if (m === 'zlib') return zlib;
++      if (m === 'buffer') return { Buffer };
++      if (m === 'url') return { URL, URLSearchParams };
++      throw new Error('require("' + m + '") 不受支持');
++    },
++  };
++  sandbox.globalThis = sandbox;
++
++  const lx = {
++    version: '2.0.0',
++    env: 'desktop',
++    currentScriptInfo: {
++      name: info.name,
++      description: info.description,
++      version: info.version,
++      author: info.author,
++      homepage: info.homepage,
++      rawScript: code,
++    },
++    EVENT_NAMES: { inited: 'inited', request: 'request', updateAlert: 'updateAlert' },
++    on(name, fn) {
++      if (name === 'request') entry.request = fn;
++    },
++    send(name, data) {
++      if (name === 'inited') {
++        initedData = data || {};
++        resolveInited(initedData);
++      }
++    },
++    request: lxRequest,
++    utils: makeUtils(),
++  };
++  sandbox.lx = lx;
++
++  try {
++    const ctx = vm.createContext(sandbox, { name: info.name });
++    vm.runInContext(code, ctx, { filename: file, timeout: 30000 });
++    const data = await withTimeout(inited, LOAD_TIMEOUT, '初始化');
++    entry.sources = (data && data.sources) || {};
++    entry.ready = true;
++    const names = Object.keys(entry.sources);
++    log('loaded', info.name, names.join(',') || '(无音源)');
++  } catch (e) {
++    entry.error = String((e && e.message) || e);
++    log('load failed', info.name, entry.error);
++  }
++  return entry;
++}
++
++async function loadAll() {
++  if (!DIR) {
++    lastError = '没有配置脚本目录';
++    log(lastError);
++    loading = false;
++    return;
++  }
++  let files = [];
++  try {
++    files = fs
++      .readdirSync(DIR)
++      .filter((f) => /\.js$/i.test(f) && !f.startsWith('.'))
++      .sort((a, b) => a.localeCompare(b, 'zh-CN'))
++      .map((f) => path.join(DIR, f));
++  } catch (e) {
++    lastError = '读不了脚本目录：' + ((e && e.message) || e);
++    log(lastError);
++    loading = false;
++    return;
++  }
++  if (!files.length) {
++    lastError = '目录里没有 .js 脚本';
++    loading = false;
++    return;
++  }
++  const loaded = await Promise.all(files.map((f) => loadOne(f)));
++  scripts.push(...loaded);
++  loading = false;
++  ready = loaded.some((s) => s.ready);
++  const bad = loaded.filter((s) => !s.ready);
++  if (bad.length) lastError = bad.map((s) => s.name + ': ' + s.error).join('；');
++  if (!ready && !lastError) lastError = '没有可用的落雪脚本';
++  log('ready', loaded.length + ' 个脚本，' + loaded.filter((s) => s.ready).length + ' 个可用');
++}
++
++function qualityFor(source, want) {
++  const entry = scripts.find((s) => s.ready && s.sources[source]);
++  const qs = (entry && entry.sources[source] && entry.sources[source].qualitys) || [];
++  if (!qs.length) return want || '320k';
++  if (qs.includes(want)) return want;
++  if (want === '320k' && qs.includes('128k')) return '128k';
++  if (want === '128k' && qs.includes('320k')) return '320k';
++  return qs[0];
++}
++
++function intervalOf(ms) {
++  const total = Math.max(0, Math.round(Number(ms || 0) / 1000));
++  const m = Math.floor(total / 60);
++  const s = total % 60;
++  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
++}
++
++function musicInfo(body) {
++  const id = String(body.id || '');
++  const info = {
++    id,
++    songmid: id,
++    hash: id,
++    contentId: id,
++    copyrightId: body.copyright_id || id,
++    strMediaMid: id,
++    name: body.title || '',
++    singer: body.artist || '',
++    albumName: body.album || '',
++    album: body.album || '',
++    interval: intervalOf(body.duration_ms),
++    img: '',
++  };
++  return info;
++}
++
++function pickURL(out) {
++  if (!out) return '';
++  if (typeof out === 'string') return /^https?:\/\//i.test(out) ? out : '';
++  if (Array.isArray(out)) {
++    for (const x of out) {
++      const u = pickURL(x);
++      if (u) return u;
++    }
++    return '';
++  }
++  if (typeof out === 'object') {
++    for (const k of ['url', 'musicUrl', 'link']) {
++      if (typeof out[k] === 'string' && /^https?:\/\//i.test(out[k])) return out[k];
++    }
++  }
++  return '';
++}
++
++async function resolve(body) {
++  if (!body || !body.source) throw new Error('缺少 source');
++  const source = String(body.source);
++  const info = musicInfo(body);
++  const want = String(body.quality || '320k');
++  const type = qualityFor(source, want);
++  const eligible = scripts.filter((s) => {
++    if (!s.ready || !s.request || !s.sources[source]) return false;
++    const acts = (s.sources[source] && s.sources[source].actions) || ['musicUrl'];
++    return acts.includes('musicUrl');
++  });
++  if (!eligible.length) throw new Error('没有支持 ' + source + ' 的落雪脚本');
++  const errors = [];
++  // Ask every script at once: they hit different upstreams, and a slow or broken one must
++  // not hold the song behind the others.
++  const attempts = eligible.map(async (s) => {
++    try {
++      const out = await withTimeout(
++        Promise.resolve(s.request({ source, action: 'musicUrl', info: { type, musicInfo: info } })),+        RESOLVE_TIMEOUT,
++        s.name + ' 取地址'
++      );
++      const url = pickURL(out);
++      if (!url) throw new Error('没有返回可播地址');
++      return { url, script: s.name };
++    } catch (e) {
++      const msg = s.name + ': ' + String((e && e.message) || e);
++      errors.push(msg);
++      throw new Error(msg);
++    }
++  });
++  try {
++    return await Promise.any(attempts);
++  } catch (_) {
++    throw new Error(errors.join(' | '));
++  }
++}
++
++function health() {
++  const sources = [...new Set(scripts.flatMap((s) => (s.ready ? Object.keys(s.sources) : [])))];
++  return {
++    ready,
++    loading,
++    scripts: scripts.map((s) => ({
++      file: path.basename(s.file),
++      name: s.name,
++      version: s.version,
++      ready: s.ready,
++      error: s.error,
++      sources: s.ready ? Object.keys(s.sources) : [],
++    })),
++    sources,
++    ok,
++    failed,
++    last_ms: lastMS,
++    last_at_ms: lastAt,
++    last_error: lastError,
++  };
++}
++
++function sendJSON(res, code, obj) {
++  const b = Buffer.from(JSON.stringify(obj));
++  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': b.length });
++  res.end(b);
++}
++
++function readBody(req, limit) {
++  return new Promise((resolve, reject) => {
++    let n = 0;
++    const chunks = [];
++    req.on('data', (c) => {
++      n += c.length;
++      if (n > limit) {
++        reject(new Error('请求太大'));
++        req.destroy();
++        return;
++      }
++      chunks.push(c);
++    });
++    req.on('end', () => {
++      try {
++        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
++      } catch (e) {
++        reject(new Error('不是合法 JSON'));
++      }
++    });
++    req.on('error', reject);
++  });
++}
++
++const server = http.createServer(async (req, res) => {
++  const u = new URL(req.url || '/', 'http://127.0.0.1');
++  if (req.method === 'GET' && u.pathname === '/health') {
++    return sendJSON(res, 200, health());
++  }
++  if (req.method === 'POST' && u.pathname === '/resolve') {
++    if (TOKEN && req.headers['x-lx-token'] !== TOKEN) {
++      return sendJSON(res, 401, { error: 'unauthorized' });
++    }
++    const started = Date.now();
++    try {
++      const body = await readBody(req, 1 << 20);
++      const out = await resolve(body);
++      ok++;
++      lastMS = Date.now() - started;
++      lastAt = Date.now();
++      return sendJSON(res, 200, out);
++    } catch (e) {
++      failed++;
++      lastMS = Date.now() - started;
++      lastAt = Date.now();
++      lastError = String((e && e.message) || e);
++      return sendJSON(res, 502, { error: lastError });
++    }
++  }
++  return sendJSON(res, 404, { error: 'not found' });
++});
++
++server.on('error', (e) => {
++  log('server error', e && e.message);
++  process.exit(1);
++});
++
++server.listen(PORT, '127.0.0.1', () => {
++  const addr = server.address();
++  log('listening', addr.port);
++  // Go reads this line to know the actual port (0 means pick one).
++  console.log('LX_LISTEN ' + addr.port);
++  loadAll();
++});
++
++function shutdown() {
++  try { server.close(); } catch (_) {}
++  process.exit(0);
++}
++process.on('SIGTERM', shutdown);
++process.on('SIGINT', shutdown);
+diff --git a/internal/lx/lx.go b/internal/lx/lx.go
+new file mode 100644
+index 0000000..74cdbfe
+--- /dev/null
++++ b/internal/lx/lx.go
+@@ -0,0 +1,501 @@
++// Package lx runs the owner's LX Music custom sources (落雪音源) as a TrackFerry online
++// fallback: when a platform offers only a members-only or trial version, the same song is
++// asked of these scripts for a full playable address.
++//
++// The scripts are JavaScript and expect the LX host API (globalThis.lx), so they run in a
++// small Node sidecar (bridge.js, embedded below) rather than in the Go process. The sidecar
++// binds 127.0.0.1 and is reachable only with the random token given to it at start.
++package lx
++
++import (
++	"context"
++	"crypto/rand"
++	_ "embed"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"log/slog"
++	"net"
++	"net/http"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"trackferry/internal/online"
++)
++
++//go:embed bridge.js
++var bridgeJS []byte
++
++// Settings are what the owner chose; kept beside the database so a program update never
++// touches them.
++type Settings struct {
++	Dir  string `json:"dir"`
++	Node string `json:"node"`
++}
++
++var (
++	ErrDisabled    = errors.New("落雪音源没有开")
++	ErrNotReady    = errors.New("落雪音源还没准备好")
++	ErrUnsupported = errors.New("落雪音源不支持这家平台")
++)
++
++// Manager owns the sidecar and answers the fallback questions.
++type Manager struct {
++	log    *slog.Logger
++	file   string // lx.json
++	client *http.Client
++
++	startMu sync.Mutex
++	mu      sync.Mutex
++	set     Settings
++	cmd     *exec.Cmd
++	cancel  context.CancelFunc
++	port    int
++	token   string
++	running bool
++	ready   bool
++	lastErr string
++
++	healthMu sync.Mutex
++	health   online.FallbackHealth
++}
++
++// New returns a manager storing its settings in file (usually <data_dir>/lx.json).
++func New(log *slog.Logger, file string) *Manager {
++	return &Manager{log: log, file: file, client: &http.Client{Timeout: 30 * time.Second}}
++}
++
++// Settings returns the saved settings.
++func (m *Manager) Settings() Settings {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	return m.set
++}
++
++// Load reads the saved settings and starts the sidecar when a directory is set.
++func (m *Manager) Load(ctx context.Context) error {
++	b, err := os.ReadFile(m.file)
++	if err != nil {
++		if errors.Is(err, os.ErrNotExist) {
++			return nil
++		}
++		return err
++	}
++	var s Settings
++	if err := json.Unmarshal(b, &s); err != nil {
++		return fmt.Errorf("落雪音源设置读不出来: %w", err)
++	}
++	m.mu.Lock()
++	m.set = s
++	m.mu.Unlock()
++	if strings.TrimSpace(s.Dir) == "" {
++		return nil
++	}
++	go m.Start(context.Background())
++	return nil
++}
++
++// Configure saves dir/node and restarts the sidecar.
++func (m *Manager) Configure(ctx context.Context, dir, node string) error {
++	dir = strings.TrimSpace(dir)
++	node = strings.TrimSpace(node)
++	m.mu.Lock()
++	m.set = Settings{Dir: dir, Node: node}
++	m.mu.Unlock()
++	if err := m.save(); err != nil {
++		return err
++	}
++	m.Stop()
++	if dir == "" {
++		m.setError("还没有选择落雪脚本目录")
++		return nil
++	}
++	go m.Start(context.Background())
++	return nil
++}
++
++func (m *Manager) save() error {
++	m.mu.Lock()
++	s := m.set
++	m.mu.Unlock()
++	b, err := json.MarshalIndent(s, "", "  ")
++	if err != nil {
++		return err
++	}
++	if err := os.MkdirAll(filepath.Dir(m.file), 0o755); err != nil {
++		return err
++	}
++	tmp := m.file + ".tmp"
++	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
++		return err
++	}
++	return os.Rename(tmp, m.file)
++}
++
++// Start runs bridge.js with the configured scripts. It returns once the sidecar answers,
++// or with the reason it could not be started; the sidecar may still be loading scripts.
++func (m *Manager) Start(ctx context.Context) error {
++	m.startMu.Lock()
++	defer m.startMu.Unlock()
++	m.stopLocked()
++
++	dir := strings.TrimSpace(m.Settings().Dir)
++	if dir == "" {
++		m.setError("还没有选择落雪脚本目录")
++		return ErrNotReady
++	}
++	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
++		m.setError("落雪脚本目录不存在：" + dir)
++		return fmt.Errorf("落雪脚本目录不存在: %s", dir)
++	}
++	node := findNode(m.Settings().Node)
++	if node == "" {
++		m.setError("找不到 Node.js，可以在设置里填 node 的完整路径")
++		return errors.New("找不到 Node.js")
++	}
++	script, err := m.extract()
++	if err != nil {
++		m.setError("落雪桥接脚本写不出来: " + err.Error())
++		return err
++	}
++	port, err := freePort()
++	if err != nil {
++		return err
++	}
++	token := randToken()
++
++	runCtx, cancel := context.WithCancel(context.Background())
++	cmd := exec.CommandContext(runCtx, node, script,
++		"--dir", dir, "--port", strconv.Itoa(port), "--token", token)
++	stdout, err := cmd.StdoutPipe()
++	if err != nil {
++		cancel()
++		return err
++	}
++	stderr, err := cmd.StderrPipe()
++	if err != nil {
++		cancel()
++		return err
++	}
++	if err := cmd.Start(); err != nil {
++		cancel()
++		m.setError("Node 启动失败: " + err.Error())
++		return err
++	}
++	m.mu.Lock()
++	m.cmd, m.cancel, m.port, m.token = cmd, cancel, port, token
++	m.running, m.ready, m.lastErr = true, false, ""
++	m.mu.Unlock()
++
++	go m.pipe(stdout, "落雪")
++	go m.pipe(stderr, "落雪")
++	m.log.Info("落雪音源　桥接启动", "node", node, "dir", dir, "port", port)
++
++	// Scripts may probe upstreams before sending inited; give them a while.
++	deadline := time.Now().Add(30 * time.Second)
++	for time.Now().Before(deadline) {
++		select {
++		case <-ctx.Done():
++			return ctx.Err()
++		case <-runCtx.Done():
++			m.setError("落雪桥接退出了，看看日志里的原因")
++			return errors.New("落雪桥接退出")
++		case <-time.After(400 * time.Millisecond):
++		}
++		h, err := m.fetchHealth()
++		if err != nil {
++			continue
++		}
++		if h.Ready {
++			m.mu.Lock()
++			m.ready = true
++			m.lastErr = ""
++			m.mu.Unlock()
++			m.log.Info("落雪音源　脚本就绪", "脚本", len(h.Scripts), "音源", strings.Join(h.Sources, ","))
++			return nil
++		}
++		if !h.Loading && h.LastError != "" {
++			m.setError(h.LastError)
++			return errors.New(h.LastError)
++		}
++	}
++	m.mu.Lock()
++	m.ready = false
++	m.mu.Unlock()
++	m.setError("落雪脚本加载超时")
++	return errors.New("落雪脚本加载超时")
++}
++
++func (m *Manager) pipe(r io.Reader, prefix string) {
++	buf := make([]byte, 0, 4096)
++	tmp := make([]byte, 4096)
++	for {
++		n, err := r.Read(tmp)
++		if n > 0 {
++			buf = append(buf, tmp[:n]...)
++			for {
++				i := strings.IndexByte(string(buf), '\n')
++				if i < 0 {
++					break
++				}
++				line := strings.TrimSpace(string(buf[:i]))
++				buf = buf[i+1:]
++				if line != "" {
++					m.log.Info(prefix, "输出", line)
++				}
++			}
++			if len(buf) > 64<<10 {
++				buf = buf[:0]
++			}
++		}
++		if err != nil {
++			return
++		}
++	}
++}
++
++func (m *Manager) extract() (string, error) {
++	dir := filepath.Join(filepath.Dir(m.file), "private", "lx")
++	if err := os.MkdirAll(dir, 0o700); err != nil {
++		return "", err
++	}
++	p := filepath.Join(dir, "bridge.js")
++	if b, err := os.ReadFile(p); err == nil && string(b) == string(bridgeJS) {
++		return p, nil
++	}
++	if err := os.WriteFile(p, bridgeJS, 0o600); err != nil {
++		return "", err
++	}
++	return p, nil
++}
++
++// Stop ends the sidecar, if it is running.
++func (m *Manager) Stop() {
++	m.startMu.Lock()
++	defer m.startMu.Unlock()
++	m.stopLocked()
++}
++
++func (m *Manager) stopLocked() {
++	m.mu.Lock()
++	cmd, cancel := m.cmd, m.cancel
++	m.cmd, m.cancel, m.running, m.ready = nil, nil, false, false
++	pid := 0
++	if cmd != nil && cmd.Process != nil {
++		pid = cmd.Process.Pid
++	}
++	m.mu.Unlock()
++	if cancel != nil {
++		cancel()
++	}
++	if pid > 0 {
++		_ = cmd.Process.Signal(os.Interrupt)
++		done := make(chan struct{})
++		go func() {
++			if cmd != nil {
++				_ = cmd.Wait()
++			}
++			close(done)
++		}()
++		select {
++		case <-done:
++		case <-time.After(3 * time.Second):
++			_ = cmd.Process.Kill()
++			<-done
++		}
++	}
++}
++
++// Close is Stop for shutdown.
++func (m *Manager) Close() { m.Stop() }
++
++// Resolve asks the scripts for a full playable address of c.
++func (m *Manager) Resolve(ctx context.Context, c online.Candidate) (string, error) {
++	m.mu.Lock()
++	running, ready, port, token := m.running, m.ready, m.port, m.token
++	m.mu.Unlock()
++	if !running {
++		return "", ErrDisabled
++	}
++	if !ready {
++		return "", ErrNotReady
++	}
++	key := platform(c.Source)
++	if key == "" {
++		return "", ErrUnsupported
++	}
++	q := online.QualityOf(ctx)
++	quality := "320k"
++	if q == online.Standard {
++		quality = "128k"
++	}
++	body := map[string]any{
++		"source": key, "id": c.ID, "title": c.Title, "artist": c.Artist,
++		"album": c.Album, "duration_ms": c.DurationMS, "quality": quality,
++	}
++	if c.Source == "migu" && c.RefID != "" {
++		body["copyright_id"] = c.RefID
++	}
++	b, _ := json.Marshal(body)
++	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
++		fmt.Sprintf("http://127.0.0.1:%d/resolve", port), strings.NewReader(string(b)))
++	if err != nil {
++		return "", err
++	}
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("X-LX-Token", token)
++	resp, err := m.client.Do(req)
++	if err != nil {
++		return "", err
++	}
++	defer resp.Body.Close()
++	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
++	var out struct {
++		URL    string `json:"url"`
++		Script string `json:"script"`
++		Error  string `json:"error"`
++	}
++	_ = json.Unmarshal(raw, &out)
++	if resp.StatusCode != http.StatusOK || out.URL == "" {
++		msg := out.Error
++		if msg == "" {
++			msg = "落雪脚本没有给出可播地址"
++		}
++		m.log.Info("落雪音源　没取到", "歌", c.Title, "音源", c.Source, "原因", msg)
++		return "", errors.New(msg)
++	}
++	m.log.Info("落雪音源　取到地址", "脚本", out.Script, "歌", c.Title, "音源", c.Source)
++	return out.URL, nil
++}+
++func platform(source string) string {
++	switch source {
++	case "kuwo":
++		return "kw"
++	case "kugou":
++		return "kg"
++	case "netease":
++		return "wy"
++	case "migu":
++		return "mg"
++	}
++	return ""
++}
++
++// Health reports what the settings page shows.
++func (m *Manager) Health() online.FallbackHealth {
++	h := m.cachedHealth()
++	m.mu.Lock()
++	h.Dir, h.Node, h.Running = m.set.Dir, m.set.Node, m.running
++	if m.lastErr != "" {
++		h.LastError = m.lastErr
++	}
++	m.mu.Unlock()
++	if h.Running {
++		if live, err := m.fetchHealth(); err == nil {
++			h.Ready = live.Ready
++			h.Scripts = live.Scripts
++			h.Sources = live.Sources
++			h.OK, h.Failed = live.OK, live.Failed
++			h.LastMS, h.LastAt = live.LastMS, live.LastAt
++			if live.LastError != "" && h.LastError == "" {
++				h.LastError = live.LastError
++			}
++			m.healthMu.Lock()
++			m.health = h
++			m.healthMu.Unlock()
++		}
++	}
++	return h
++}
++
++func (m *Manager) cachedHealth() online.FallbackHealth {
++	m.healthMu.Lock()
++	defer m.healthMu.Unlock()
++	return m.health
++}
++
++func (m *Manager) fetchHealth() (online.FallbackHealth, error) {
++	m.mu.Lock()
++	port := m.port
++	m.mu.Unlock()
++	if port == 0 {
++		return online.FallbackHealth{}, ErrNotReady
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
++	defer cancel()
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
++	if err != nil {
++		return online.FallbackHealth{}, err
++	}
++	resp, err := m.client.Do(req)
++	if err != nil {
++		return online.FallbackHealth{}, err
++	}
++	defer resp.Body.Close()
++	var h online.FallbackHealth
++	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&h); err != nil {
++		return online.FallbackHealth{}, err
++	}
++	return h, nil
++}
++
++func (m *Manager) setError(msg string) {
++	m.mu.Lock()
++	m.lastErr = msg
++	m.ready = false
++	m.mu.Unlock()
++	m.healthMu.Lock()
++	h := m.health
++	h.LastError = msg
++	h.Ready = false
++	m.health = h
++	m.healthMu.Unlock()
++}
++
++func freePort() (int, error) {
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		return 0, err
++	}
++	defer l.Close()
++	return l.Addr().(*net.TCPAddr).Port, nil
++}
++
++func randToken() string {
++	b := make([]byte, 16)
++	if _, err := rand.Read(b); err != nil {
++		return strconv.FormatInt(time.Now().UnixNano(), 16)
++	}
++	return hex.EncodeToString(b)
++}
++
++func findNode(pref string) string {
++	if pref != "" {
++		if st, err := os.Stat(pref); err == nil && !st.IsDir() {
++			return pref
++		}
++	}
++	if p, err := exec.LookPath("node"); err == nil {
++		return p
++	}
++	for _, p := range []string{
++		"/vol3/@appcenter/nodejs_v24/bin/node",
++		"/var/apps/nodejs_v24/target/bin/node",
++		"/vol3/@appcenter/nodejs_v22/bin/node",
++		"/usr/local/bin/node",
++		"/usr/bin/node",
++	} {
++		if st, err := os.Stat(p); err == nil && !st.IsDir() {
++			return p
++		}
++	}
++	return ""
++}
+diff --git a/internal/online/online.go b/internal/online/online.go
+index bcf3a09..4f4e06e 100644
+--- a/internal/online/online.go
++++ b/internal/online/online.go
+@@ -38,6 +38,7 @@ type Candidate struct {
+ 	Source     string        `json:"source"`
+ 	ID         string        `json:"-"`
+ 	Key        string        `json:"key,omitempty"` // names it to Take
++	RefID      string        `json:"-"`             // second platform ID, for the 落雪 fallback (migu)
+ 	ref        string        // second platform ID, when resolving needs one
+ 	Title      string        `json:"title"`
+ 	Artist     string        `json:"artist"`
+@@ -133,6 +134,40 @@ type Health struct {
+ 	OpenUntil int64  `json:"open_until_ms,omitempty"`
+ }
+ 
++// FallbackScript is one 落雪 script the bridge loaded.
++type FallbackScript struct {
++	File    string   `json:"file"`
++	Name    string   `json:"name"`
++	Version string   `json:"version,omitempty"`
++	Ready   bool     `json:"ready"`
++	Error   string   `json:"error,omitempty"`
++	Sources []string `json:"sources"`
++}
++
++// FallbackHealth is what the settings page shows for 落雪音源.
++type FallbackHealth struct {
++	Enabled   bool             `json:"enabled"`
++	Ready     bool             `json:"ready"`
++	Loading   bool             `json:"loading"`
++	Running   bool             `json:"running"`
++	Dir       string           `json:"dir,omitempty"`
++	Node      string           `json:"node,omitempty"`
++	Scripts   []FallbackScript `json:"scripts"`
++	Sources   []string         `json:"sources"`
++	OK        int              `json:"ok"`
++	Failed    int              `json:"failed"`
++	LastMS    int64            `json:"last_ms"`
++	LastAt    int64            `json:"last_at_ms"`
++	LastError string           `json:"last_error,omitempty"`
++}
++
++// Fallback is the 落雪 scripts as an address keeper: when a platform only has a members-only
++// or trial version, it asks the scripts for the same song and probes what comes back.
++type Fallback interface {
++	Resolve(ctx context.Context, c Candidate) (string, error)
++	Health() FallbackHealth
++}
++
+ type entry struct {
+ 	src     Source
+ 	enabled bool
+@@ -161,6 +196,9 @@ type Service struct {
+ 	srcs  []*entry
+ 	sem   chan struct{}
+ 
++	fallback Fallback // 落雪 scripts, when configured
++	lxOn     bool     // the owner's switch for them
++
+ 	paceMu  sync.Mutex
+ 	pace    map[string]*pacer
+ 	offMu   sync.Mutex
+@@ -242,6 +280,19 @@ func (s *Service) Drop(name string) bool {
+ 
+ // SetEnabled switches a platform; false for an unknown name.
+ func (s *Service) SetEnabled(name string, on bool) bool {
++	if name == "luoxue" {
++		s.mu.Lock()
++		if s.fallback == nil {
++			s.mu.Unlock()
++			return false
++		}
++		s.lxOn = on
++		s.mu.Unlock()
++		if on {
++			s.forgetDead() // what it has may play now
++		}
++		return true
++	}
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 	for _, e := range s.srcs {
+@@ -256,10 +307,24 @@ func (s *Service) SetEnabled(name string, on bool) bool {
+ 	return false
+ }
+ 
+-// Health lists all platforms.
+-func (s *Service) Health() []Health {
++// SetFallback attaches the 落雪 scripts. They are not a search platform: they only step in
++// when a platform has no full version to play.
++func (s *Service) SetFallback(f Fallback) {
++	s.mu.Lock()
++	s.fallback = f
++	s.mu.Unlock()
++}
++
++// FallbackOn reports whether the owner switched the 落雪 scripts on.
++func (s *Service) FallbackOn() bool {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
++	return s.lxOn && s.fallback != nil
++}
++
++// Health lists all platforms, and the 落雪 fallback when it is attached.
++func (s *Service) Health() []Health {
++	s.mu.Lock()
+ 	out := []Health{}
+ 	for _, e := range s.srcs {
+ 		h := e.h
+@@ -272,6 +337,13 @@ func (s *Service) Health() []Health {
+ 		}
+ 		out = append(out, h)
+ 	}
++	fb, on := s.fallback, s.lxOn
++	s.mu.Unlock()
++	if fb != nil {
++		fh := fb.Health()
++		out = append(out, Health{Source: "luoxue", Label: "落雪音源", Kind: "lx", Enabled: on,
++			OK: fh.OK, Failed: fh.Failed, LastMS: fh.LastMS, LastAt: fh.LastAt, LastError: fh.LastError})
++	}
+ 	return out
+ }
+ 
+@@ -599,6 +671,7 @@ next:
+ 
+ func (s *Service) resolve(ctx context.Context, e *entry, hs []hit) (*Found, string, string) {
+ 	state, detail := StateRestricted, ErrRestricted.Error()
++	lx := s.FallbackOn()
+ 	for i, h := range hs {
+ 		if i == maxPerSource {
+ 			break
+@@ -606,12 +679,16 @@ func (s *Service) resolve(ctx context.Context, e *entry, hs []hit) (*Found, stri
+ 		if ctx.Err() != nil {
+ 			return nil, StateSkipped, ""
+ 		}
+-		if h.c.Restricted {
++		if h.c.Restricted && !lx {
+ 			continue
+ 		}
+ 		st, err := s.resolveOne(ctx, e.src, h.c)
+ 		if err == nil {
+-			return &Found{Candidate: h.c, Stream: st, Near: h.near}, StateHit, ""
++			c := h.c
++			if c.Restricted {
++				c.Restricted, c.Note = false, "落雪"
++			}
++			return &Found{Candidate: c, Stream: st, Near: h.near}, StateHit, ""
+ 		}
+ 		state, detail = StateError, describe(err)
+ 		switch {
+@@ -710,11 +787,24 @@ func (s *Service) resolveOne(ctx context.Context, src Source, c Candidate) (st S
+ 			s.noteTech(c.Source+":"+c.ID, Tech{Format: "mp3", Kbps: st.Kbps, SampleRate: st.SampleRate, Bits: 16})
+ 		}
+ 	}()
++	// A members-only or trial version is exactly what the 落雪 scripts are for: ask them
++	// first, so a restricted candidate does not cost a platform round trip.
++	if c.Restricted && s.FallbackOn() {
++		if st, lerr := s.lxOne(ctx, c); lerr == nil {
++			return st, nil
++		}
++	}
+ 	st, err = s.tryOne(ctx, src, c)
++	var he httpError
++	if err != nil && s.FallbackOn() &&
++		(errors.Is(err, ErrNoAudio) || errors.Is(err, ErrRestricted) || errors.Is(err, ErrTrial) || errors.As(err, &he)) {
++		if st, lerr := s.lxOne(ctx, c); lerr == nil {
++			return st, nil
++		}
++	}
+ 	free, ok := src.(interface {
+ 		ResolveFree(context.Context, Candidate) (string, error)
+ 	})
+-	var he httpError
+ 	if !ok || ctx.Err() != nil || !errors.Is(err, ErrNoAudio) && !errors.Is(err, ErrRestricted) && !errors.As(err, &he) {
+ 		return st, err
+ 	}
+@@ -725,6 +815,25 @@ func (s *Service) resolveOne(ctx context.Context, src Source, c Candidate) (st S
+ 	return again, nil
+ }
+ 
++// lxOne asks the 落雪 scripts for a full address and probes it like any other address.
++func (s *Service) lxOne(ctx context.Context, c Candidate) (Stream, error) {
++	s.mu.Lock()
++	fb, on := s.fallback, s.lxOn
++	s.mu.Unlock()
++	if fb == nil || !on {
++		return Stream{}, ErrNoAudio
++	}
++	// The scripts can take longer than a search budget; keep the caller's values but give
++	// the fallback its own time, so a slow upstream does not silently lose the song.
++	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
++	defer cancel()
++	u, err := fb.Resolve(lctx, c)
++	if err != nil {
++		return Stream{}, err
++	}
++	return s.check(lctx, u, c.Duration)
++}
++
+ // Tech is what a stream really is, read from its audio.
+ type Tech struct {
+ 	Format     string `json:"format"`
+diff --git a/internal/online/platforms.go b/internal/online/platforms.go
+index 12452fc..6a4a94a 100644
+--- a/internal/online/platforms.go
++++ b/internal/online/platforms.go
+@@ -216,7 +216,7 @@ func (m *Migu) Search(ctx context.Context, q string) ([]Candidate, error) {
+ 			}
+ 		}
+ 		d := seconds(s.Duration)
+-		out = append(out, Candidate{Source: "migu", ID: string(s.Content), ref: string(s.Copyright), Title: unesc(s.Name), Artist: strings.Join(as, "/"),
++		out = append(out, Candidate{Source: "migu", ID: string(s.Content), RefID: string(s.Copyright), ref: string(s.Copyright), Title: unesc(s.Name), Artist: strings.Join(as, "/"),
+ 			Duration: d, DurationMS: d.Milliseconds(), Restricted: paid, Cover: CoverID(miguArt(s.Img3, s.Img2, s.Img1)), lyric: miguArt(s.Lrc), Album: unesc(s.AlbumN)})
+ 	}
+ 	return out, nil
+diff --git a/internal/routing/routing.go b/internal/routing/routing.go
+index 94ba719..7fd5126 100644
+--- a/internal/routing/routing.go
++++ b/internal/routing/routing.go
+@@ -50,6 +50,7 @@ type Layer struct {
+ type Route struct {
+ 	Preview    bool     `json:"preview"` // watch-only: nothing was played
+ 	Decision   string   `json:"decision"`
++	Strict     bool     `json:"strict,omitempty"` // a song request with nothing to play stayed with us, silent
+ 	Reason     string   `json:"reason,omitempty"` // why Xiao AI keeps it
+ 	Source     string   `json:"source,omitempty"` // library | kuwo | kugou | migu | netease
+ 	Title      string   `json:"title,omitempty"`
+diff --git a/internal/store/devices.go b/internal/store/devices.go
+index b02827c..7358ff8 100644
+--- a/internal/store/devices.go
++++ b/internal/store/devices.go
+@@ -25,8 +25,9 @@ type Device struct {
+ 	Presence    string    `json:"presence"`
+ 	Mode        string    `json:"mode"`
+ 	Hush        string    `json:"hush"` // "" (up to the model) | normal | strong | wait
+-	MP3         bool      `json:"mp3"`  // lossless songs reach it as MP3: switched on
+-	MP3Off      bool      `json:"-"`    // switched off; with neither, the model decides (xiaomi.WantsMP3)
++	MP3         bool      `json:"mp3"`    // lossless songs reach it as MP3: switched on
++	MP3Off      bool      `json:"-"`      // switched off; with neither, the model decides (xiaomi.WantsMP3)
++	Strict      bool      `json:"strict"` // a song request with nothing to play stays with TrackFerry, silent
+ 	FirstSeenAt time.Time `json:"first_seen_at"`
+ 	LastSeenAt  time.Time `json:"last_seen_at"`
+ 	InAccount   bool      `json:"in_account"`
+@@ -125,6 +126,7 @@ func (s *Store) Devices(ctx context.Context) ([]Device, error) {
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		d.Strict = s.deviceStrict(ctx, d.DeviceID)
+ 		out = append(out, d)
+ 	}
+ 	return out, rows.Err()
+@@ -145,6 +147,7 @@ func (s *Store) SetDeviceMode(ctx context.Context, id, mode string) (Device, err
+ 	if errors.Is(err, sql.ErrNoRows) {
+ 		return Device{}, ErrNotFound
+ 	}
++	d.Strict = s.deviceStrict(ctx, id)
+ 	return d, err
+ }
+ 
+@@ -165,6 +168,22 @@ func (s *Store) SetDeviceMP3(ctx context.Context, id string, on bool) error {
+ 	return err
+ }
+ 
++// deviceStrict is whether a speaker keeps a song request with nothing to play instead of
++// handing it back to Xiao AI. Stored in settings so it needs no schema change.
++func (s *Store) deviceStrict(ctx context.Context, id string) bool {
++	v, _ := s.Setting(ctx, "strict."+id)
++	return v == "on"
++}
++
++// SetDeviceStrict turns strict takeover on or off for one speaker.
++func (s *Store) SetDeviceStrict(ctx context.Context, id string, on bool) error {
++	v := "off"
++	if on {
++		v = "on"
++	}
++	return s.SetSetting(ctx, "strict."+id, v)
++}
++
+ type scanner interface{ Scan(...any) error }
+ 
+ func scanDevice(r scanner) (Device, error) {
+diff --git a/internal/store/takeover.go b/internal/store/takeover.go
+index 6cc48e8..ee4da88 100644
+--- a/internal/store/takeover.go
++++ b/internal/store/takeover.go
+@@ -242,6 +242,7 @@ func (s *Store) Device(ctx context.Context, id string) (Device, error) {
+ 	if errors.Is(err, sql.ErrNoRows) {
+ 		return d, ErrNotFound
+ 	}
++	d.Strict = s.deviceStrict(ctx, id)
+ 	return d, err
+ }
+ 
+diff --git a/internal/takeover/dispatch.go b/internal/takeover/dispatch.go
+index 9228a16..99d161f 100644
+--- a/internal/takeover/dispatch.go
++++ b/internal/takeover/dispatch.go
+@@ -454,6 +454,24 @@ func (d *Dispatcher) Halt(dev string) {
+ 	}
+ }
+ 
++// strict reports whether a speaker keeps a song request that found nothing.
++func (d *Dispatcher) strict(ctx context.Context, deviceID string) bool {
++	if d.Store == nil {
++		return false
++	}
++	v, _ := d.Store.Setting(ctx, "strict."+deviceID)
++	return v == "on"
++}
++
++// musicKind is a request for music, as opposed to controls, favourites or chatter.
++func musicKind(kind string) bool {
++	switch kind {
++	case intent.KindSong, intent.KindArtist, intent.KindRandom, intent.KindList, intent.KindVersion:
++		return true
++	}
++	return false
++}
++
+ // OnCommand is the observer callback.
+ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, mode string) {
+ 	ctx, current, done := d.begin(ctx, c.DeviceID)
+@@ -600,9 +618,23 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
+ 	}
+ 	rt := d.Router.Decide(ctx, in, c.Query)
+ 	rt.Preview = !take
++	if take && rt.Decision == routing.Native && d.strict(ctx, c.DeviceID) && musicKind(in.Kind) {
++		// The owner asked that a song with nothing to play not fall back to Xiao AI's own
++		// music: keep her quiet for a moment and leave the speaker silent.
++		rt.Strict = true
++		rt.Reason = "严格接管：没找到可放的版本，没让小爱自己放"
++		rt.Because("严格接管", "找不到也不交给小爱")
++		if e, ok := d.Engine.(interface {
++			StrictTakeover(context.Context, string) error
++		}); ok {
++			if err := e.StrictTakeover(ctx, c.DeviceID); err != nil && ctx.Err() == nil {
++				d.Log.Warn("严格接管　没能压住小爱", "原因", err)
++			}
++		}
++	}
+ 	if rt.Decision != routing.Native {
+ 		rt.Because("出声", "%s", act())
+-	} else {
++	} else if !rt.Strict {
+ 		rt.Because("交给小爱", "%s", rt.Reason)
+ 	}
+ 	if !current() {
+diff --git a/internal/takeover/quiet.go b/internal/takeover/quiet.go
+index 838502e..17f8f9d 100644
+--- a/internal/takeover/quiet.go
++++ b/internal/takeover/quiet.go
+@@ -273,5 +273,30 @@ func (e *Engine) Quiet(dev string) func(back bool) {
+ 	}
+ }
+ 
++// StrictTakeover keeps a speaker silent when a song request found nothing: mute, stop what
++// Xiao AI started, wait for her answer to end, stop again, and put the volume back. The
++// caller's own Quiet still owns the volume, so this only has to stop the player.
++func (e *Engine) StrictTakeover(ctx context.Context, dev string) error {
++	if e.st == nil || e.sp == nil {
++		return nil
++	}
++	e.mu.Lock()
++	gen := 0
++	if d := e.devs[dev]; d != nil {
++		gen = d.gen
++	}
++	e.mu.Unlock()
++	restore := e.hush(ctx, dev, gen)
++	bg := context.WithoutCancel(ctx)
++	_ = e.sp.PlayerOp(bg, dev, "stop")
++	if err := e.sleep(ctx, 2500*time.Millisecond); err != nil {
++		restore()+		return err
++	}
++	_ = e.sp.PlayerOp(bg, dev, "stop")
++	restore()
++	return nil
++}
++
+ // errStopped is why a run ends when the listener stops it.
+ var errStopped = errors.New("stopped by the listener")
+diff --git a/web/src/api.ts b/web/src/api.ts
+index 22c279f..c70edcb 100644
+--- a/web/src/api.ts
++++ b/web/src/api.ts
+@@ -127,6 +127,8 @@ export interface Device {
+   hush: Hush;
+   /** Lossless songs reach it as MP3. */
+   mp3: boolean;
++  /** A song request with nothing to play stays silent instead of going to Xiao AI. */
++  strict: boolean;
+   /** ffmpeg is there, so mp3 can be turned on. */
+   can_mp3: boolean;
+   /** A library server (飞牛音乐, Navidrome, Jellyfin, Emby) is linked: it converts its own songs, ffmpeg or not. */
+@@ -241,6 +243,8 @@ export interface Route {
+   /** Watch-only: nothing was played. */
+   preview: boolean;
+   decision: 'local' | 'online' | 'native';
++  /** A song request with nothing to play was kept silent instead of handed to Xiao AI. */
++  strict?: boolean;
+   reason?: string;
+   source?: 'library' | OnlineSource;
+   title?: string;
+@@ -406,11 +410,14 @@ export interface StorageStatus {
+ export interface NeteaseAccount { linked: boolean; name?: string; vip: boolean; linked_ms?: number; expired: boolean }
+ export interface NeteaseQR { state: 'waiting' | 'scanned' | 'expired' | 'done'; account: NeteaseAccount }
+ 
++export interface LXScript { file: string; name: string; version?: string; ready: boolean; error?: string; sources: string[] }
++/** The 落雪 scripts as the settings card sees them. */
++export interface LXStatus { enabled: boolean; ready: boolean; running: boolean; dir?: string; node?: string; scripts: LXScript[]; sources: string[]; ok: number; failed: number; last_ms: number; last_at_ms: number; last_error?: string }
+ export interface SourceHealth {
+-  source: OnlineSource;
++  source: OnlineSource | 'luoxue';
+   /** What people named it: a music server they added. */
+   label?: string;
+-  kind?: 'subsonic';
++  kind?: 'subsonic' | 'lx';
+   /** The software of a music server: navidrome, gonic… */
+   brand?: string;
+   enabled: boolean;
+@@ -628,7 +635,7 @@ export const api = {
+   setNativeNote: (id: number, native_note: NativeNote) => request<Command>('PATCH', `/api/commands/${id}`, { native_note }),
+   takeoverRuns: (limit = 10) => request<{ runs: TakeoverRun[]; stream_ready: boolean }>('GET', `/api/takeover/runs?limit=${limit}`),
+   takeoverTest: (id: string, source: 'tone' | 'library') => request<TakeoverRun>('POST', `/api/devices/${encodeURIComponent(id)}/takeover-test`, { source }),
+-  library: () => request<{ library: LibraryStatus; every_minutes: number; sources: SourceHealth[]; quality?: Quality; folder?: MusicFolder; use?: LibrarySources; fill?: FillStatus; ffmpeg?: boolean; server_mp3?: boolean; cast_mp3?: boolean }>('GET', '/api/library'),
++  library: () => request<{ library: LibraryStatus; every_minutes: number; sources: SourceHealth[]; quality?: Quality; folder?: MusicFolder; use?: LibrarySources; fill?: FillStatus; ffmpeg?: boolean; server_mp3?: boolean; cast_mp3?: boolean; lx?: LXStatus }>('GET', '/api/library'),
+   setLibrarySource: (which: 'feiniu' | 'folder', on: boolean) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { [which]: on }),
+   setLibraryOrder: (order: (LibraryKind | 'files')[]) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { order }),
+   setLibraryServer: (kind: LibraryKind, on: boolean) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { server: { kind, on } }),
+@@ -699,6 +706,7 @@ export const api = {
+   setQuality: (quality: Quality) => request<{ quality: Quality }>('PUT', '/api/sources/quality', { quality }),
+   setCastMP3: (mp3: boolean) => request<{ cast_mp3: boolean }>('PUT', '/api/library/cast', { mp3 }),
+   setSource: (name: string, enabled: boolean) => { sources.turn++; return request<{ sources: SourceHealth[] }>('PATCH', `/api/sources/${name}`, { enabled }).finally(() => { sources.turn++; }); },
++  lxSave: (dir: string, node: string) => request<{ lx: LXStatus }>('PUT', '/api/sources/luoxue', { dir, node }),
+   press: (id: string, action: Press, with_: { volume?: number; mode?: PlayMode; position?: number; run_id?: number } = {}, signal?: AbortSignal) => request<void>('POST', `/api/devices/${encodeURIComponent(id)}/control`, { action, ...with_ }, signal),
+   controls: (id: string) => request<Controls>('GET', `/api/devices/${encodeURIComponent(id)}/control`),
+   queue: (id: string, from = 0) => request<Queue>('GET', `/api/devices/${encodeURIComponent(id)}/queue?from=${from}`).then((q) => {
+@@ -750,6 +758,7 @@ export const api = {
+   onlineShelves: (kind: 'album' | 'artist', q: string, page = 1) => request<ShelfPage>('GET', `/api/library/online/${kind}s?q=${encodeURIComponent(q)}&page=${page}`),
+   onlineArtistAlbums: (source: string, id: string, page = 1) => request<ShelfPage>('GET', `/api/library/online/artists/${encodeURIComponent(source)}/${encodeURIComponent(id)}/albums?page=${page}`),
+   setMode: (id: string, mode: Mode) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { mode }),
++  setStrict: (id: string, strict: boolean) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { strict }),
+ };
+ 
+ export function captchaURL(rev: number) {
+diff --git a/web/src/components/RouteLine.tsx b/web/src/components/RouteLine.tsx
+index ec8416f..c959e93 100644
+--- a/web/src/components/RouteLine.tsx
++++ b/web/src/components/RouteLine.tsx
+@@ -37,7 +37,7 @@ export function RouteDetail({ route }: { route: Route }) {
+         </div>
+       ))}
+       <div className="layer">
+-        <div className="layer-head"><b><SourceIcon name="xiaomi" />小爱</b><span>{route.decision === 'native' ? (route.reason || '由小爱处理') : '没有用到'}</span></div>
++        <div className="layer-head"><b><SourceIcon name="xiaomi" />小爱</b><span>{route.decision === 'native' ? (route.strict ? (route.reason || '没找到') : (route.reason || '由小爱处理')) : '没有用到'}</span></div>
+       </div>
+     </div>
+   );
+diff --git a/web/src/components/SourceIcon.tsx b/web/src/components/SourceIcon.tsx
+index c14dc5a..0897304 100644
+--- a/web/src/components/SourceIcon.tsx
++++ b/web/src/components/SourceIcon.tsx
+@@ -15,11 +15,12 @@ import jellyfin from '../assets/servers/jellyfin.svg';
+ import emby from '../assets/servers/emby.svg';
+ import { brandOf } from '../route';
+ 
+-const src: Record<Exclude<LayerName, 'library'> | 'feiniu', string> = { feiniu, kuwo, kugou, migu, netease, xiaomi: xiaoai };
++const src: Record<Exclude<LayerName, 'library' | 'luoxue'> | 'feiniu', string> = { feiniu, kuwo, kugou, migu, netease, xiaomi: xiaoai };
+ 
+ // The library may be 飞牛音乐 or a music folder, so it has a mark of its own; 飞牛's logo is only for 飞牛 itself.
+ // Drawn like the brand icons beside it: a full colour tile with a solid white glyph.
+ const own = {
++  luoxue: { from: '#b8d9ff', to: '#3f6fa8', glyph: <path fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" d="M12 4v16M5.1 8l13.8 8M5.1 16l13.8-8" /> },
+   library: { from: '#6fc3d6', to: '#2c6a86', glyph: <><rect x="6.6" y="6.4" width="2.6" height="11.2" rx=".7" /><rect x="10.3" y="6.4" width="2.6" height="11.2" rx=".7" /><path d="m14.1 7.6 2.3-.6a.6.6 0 0 1 .73.43l2.4 9.2a.6.6 0 0 1-.43.73l-2.3.6a.6.6 0 0 1-.73-.43l-2.4-9.2a.6.6 0 0 1 .43-.73z" /></> },
+   // A music server people added: a rack of two with a wave across, in the green of a server that answers.
+   server: { from: '#8fdcc0', to: '#2b7a66', glyph: <><rect x="5.5" y="6" width="13" height="5" rx="1.4" /><rect x="5.5" y="13" width="13" height="5" rx="1.4" /><g fill="#2b7a66"><circle cx="8.2" cy="8.5" r=".95" /><circle cx="8.2" cy="15.5" r=".95" /><path d="M11 8.9c.8-.9 1.6-.9 2.4 0s1.6.9 2.4 0v-.8c-.8.9-1.6.9-2.4 0s-1.6-.9-2.4 0zM11 15.9c.8-.9 1.6-.9 2.4 0s1.6.9 2.4 0v-.8c-.8.9-1.6.9-2.4 0s-1.6-.9-2.4 0z" /></g></> },
+@@ -36,10 +37,10 @@ export function ServerLogo({ brand }: { brand?: string }) {
+   return <span className="src-icon src-brand" aria-hidden="true"><img src={logoOf(brand)} alt="" draggable={false} /></span>;
+ }
+ 
+-export function SourceIcon({ name, brand }: { name: LayerName | 'feiniu' | 'folder' | 'server'; brand?: string }) {
++export function SourceIcon({ name, brand }: { name: LayerName | 'feiniu' | 'folder' | 'server' | 'luoxue'; brand?: string }) {
+   const id = 'src' + useId().replace(/[^\w-]/g, '');
+   if (name === 'server' || name.startsWith('subsonic-')) return <ServerLogo brand={brand ?? brandOf(name)} />;
+-  const mine = name === 'library' || name === 'folder' ? name : null;
++  const mine = name === 'library' || name === 'folder' || name === 'luoxue' ? name : null;
+   if (mine) {
+     const { from, to, glyph } = own[mine];
+     return <svg className="src-icon src-own" viewBox="0 0 24 24" aria-hidden="true">
+diff --git a/web/src/components/Sources.tsx b/web/src/components/Sources.tsx
+index 66fa9d4..90cf834 100644
+--- a/web/src/components/Sources.tsx
++++ b/web/src/components/Sources.tsx
+@@ -1,5 +1,5 @@
+ import { useCallback, useEffect, useState } from 'react';
+-import { api, ApiError, type CacheStatus, type FillStatus, type Quality, type SourceHealth } from '../api';
++import { api, ApiError, type CacheStatus, type FillStatus, type Quality, type SourceHealth, type LXStatus } from '../api';
+ import { clock } from '../copy';
+ import { Pick } from './Pick';
+ import { size } from './Storage';
+@@ -15,7 +15,11 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
+   const [error, setError] = useState<string | null>(null);
+   const [quality, setQuality] = useState<Quality | null>(null);
+   const [fill, setFill] = useState<FillStatus | null>(null);
+-  const load = useCallback(() => api.library().then((r) => { setSources(r.sources ?? []); setQuality(r.quality ?? null); setFill(r.fill ?? null); }).catch((e) => setError((e as ApiError).message)), []);
++  const [lx, setLx] = useState<LXStatus | null>(null);
++  const [lxDir, setLxDir] = useState('');
++  const [lxNode, setLxNode] = useState('');
++  const [lxBusy, setLxBusy] = useState(false);
++  const load = useCallback(() => api.library().then((r) => { setSources(r.sources ?? []); setQuality(r.quality ?? null); setFill(r.fill ?? null); setLx(r.lx ?? null); setLxDir(r.lx?.dir ?? ''); setLxNode(r.lx?.node ?? ''); }).catch((e) => setError((e as ApiError).message)), []);
+   useEffect(() => { load(); }, [load]);
+   const set = async (s: SourceHealth, on: boolean) => {
+     try {
+@@ -25,6 +29,18 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
+       setError((e as ApiError).message);
+     }
+   };
++  const saveLX = async () => {
++    setLxBusy(true);
++    try {
++      const r = await api.lxSave(lxDir, lxNode);
++      setLx(r.lx);
++      setError(null);
++    } catch (e) {
++      setError((e as ApiError).message);
++    } finally {
++      setLxBusy(false);
++    }
++  };
+   const [cache, setCache] = useState<CacheStatus | null>(null);
+   useEffect(() => { api.cache().then(setCache).catch(() => {}); }, []); // not there: nothing to show
+   const on = sources.filter((s) => s.enabled).length;
+@@ -40,7 +56,7 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
+             <li key={s.source} className={s.enabled ? '' : 'off'}>
+               <span className="source-no num">{i + 1}</span>
+               <SourceIcon name={s.source} />
+-              <span className="source-state"><b>{stopLabel[s.source]}</b>{s.source === 'netease' && s.enabled && !down(s) && !s.last_error ? <Netease /> : <small>{!s.enabled ? '已关闭' : down(s) ? <span className="bad">连续失败，{clock(s.open_until_ms!).slice(0, 5)} 后再试</span> : s.last_at_ms ? `上次 ${clock(s.last_at_ms).slice(0, 5)}` : '启动后还没用过'}{s.last_error && s.enabled ? `，${s.last_error}` : ''}</small>}</span>
++              <span className="source-state"><b>{stopLabel[s.source]}</b>{s.source === 'luoxue' ? <small>{!s.enabled ? '已关闭' : lx?.ready ? `已加载 ${lx.scripts.filter((x) => x.ready).length} 个脚本` : lx?.last_error || '未配置脚本目录'}</small> : s.source === 'netease' && s.enabled && !down(s) && !s.last_error ? <Netease /> : <small>{!s.enabled ? '已关闭' : down(s) ? <span className="bad">连续失败，{clock(s.open_until_ms!).slice(0, 5)} 后再试</span> : s.last_at_ms ? `上次 ${clock(s.last_at_ms).slice(0, 5)}` : '启动后还没用过'}{s.last_error && s.enabled ? `，${s.last_error}` : ''}</small>}</span>
+               <span className="source-time num">{s.enabled && s.last_at_ms ? ms(s.last_ms) : ''}</span>
+               <span className="source-rate">{all > 0 && <><i><i style={{ width: `${s.ok / all * 100}%` }} /></i><small className="num">{s.ok} / {all}</small></>}</span>
+               <label className="switch"><input type="checkbox" role="switch" checked={s.enabled} onChange={(e) => set(s, e.target.checked)} aria-label={`使用${stopLabel[s.source]}`} /><span /></label>
+@@ -48,6 +64,16 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
+           );
+         })}
+       </ul>
++      {lx && (
++        <div className="kept">
++          <div><b>落雪音源脚本</b><small>{lx.ready ? `已加载 ${lx.scripts.filter((x) => x.ready).length} 个脚本${lx.sources.length ? `，支持 ${lx.sources.join('、')}` : ''}。曲库和四家平台只拿到会员版或试听时，用它补完整播放地址` : lx.last_error || '选一个放着 .js 音源脚本的目录，TrackFerry 会调用它们取播放地址'}</small></div>
++          <div className="lx-paths">
++            <label className="field"><span>脚本目录</span><input value={lxDir} onChange={(e) => setLxDir(e.target.value)} placeholder="/vol2/1000/.../音源" spellCheck={false} autoCapitalize="off" /></label>
++            <label className="field"><span>Node 路径（可留空）</span><input value={lxNode} onChange={(e) => setLxNode(e.target.value)} placeholder="自动查找" spellCheck={false} autoCapitalize="off" /></label>
++            <button className="btn btn-small" disabled={lxBusy} onClick={saveLX}>{lxBusy ? '保存中…' : '保存并重载'}</button>
++          </div>
++        </div>
++      )}
+       {quality && (
+         <div className="kept">
+           <div><b>在线音质</b><small>{quality === 'high' ? '要最高' : '省流量'}。和本机播放器、音箱的音质放在一起，在“音质”里改</small></div>
+diff --git a/web/src/components/Speaker.tsx b/web/src/components/Speaker.tsx
+index d475009..fef3696 100644
+--- a/web/src/components/Speaker.tsx
++++ b/web/src/components/Speaker.tsx
+@@ -80,6 +80,24 @@ function HushPick({ device, onChange }: { device: Device; onChange: (d: Device)
+   );
+ }
+ 
++/** Keep a song request that found nothing silent, instead of letting Xiao AI play its own. */
++function StrictSwitch({ device, onChange }: { device: Device; onChange: (d: Device) => void }) {
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState<string | null>(null);
++  const set = async (on: boolean) => {
++    setBusy(true);
++    try { onChange(await api.setStrict(device.device_id, on)); setError(null); } catch (e) { setError((e as ApiError).message); } finally { setBusy(false); }
++  };
++  return (
++    <div className="hush spk-strict">
++      <span>找不到时也不让小爱自己放</span>
++      <small>严格接管：曲库和在线都没有能放的版本时，TrackFerry 压住小爱、保持静音；新闻、故事、闹钟和暂停/切歌仍交给小爱。</small>
++      <label className="switch"><input type="checkbox" role="switch" checked={!!device.strict} disabled={busy} onChange={(e) => void set(e.target.checked)} aria-label="找不到时也不让小爱自己放" /><span /></label>
++      {error && <p className="field-error" role="alert">{error}</p>}
++    </div>
++  );
++}
++
+ /** Lossless songs converted to MP3 on the NAS, for models that cannot play them. Models known
+  *  to stay silent on them start switched on; it can always be switched off. */
+ function MP3Switch({ device, noFLAC, onChange }: { device: Device; noFLAC: boolean; onChange: (d: Device) => void }) {
+@@ -164,7 +182,7 @@ function SpeakerSettings({ device, watch, onChange, tests, onClose, onAI }: { de
+         <ModeSwitch device={device} onChange={onChange} />
+         <p className="spk-hint">{device.in_account ? modeHint[device.mode] : '设置会保留，重新绑定后恢复。'}{device.in_account && !device.takeover_allowed && device.mode !== 'takeover' && <> 接管要先在 config.yaml 的 <code>takeover_speakers</code> 里写上它的名字。</>}</p>
+       </section>
+-      {on && device.mode === 'takeover' && <section className="spk-part"><HushPick device={device} onChange={onChange} /></section>}
++      {on && device.mode === 'takeover' && <section className="spk-part"><HushPick device={device} onChange={onChange} /><StrictSwitch device={device} onChange={onChange} /></section>}
+       {on && (device.can_mp3 || device.server_mp3 || device.mp3 || noFLAC) && <section className="spk-part"><MP3Switch device={device} noFLAC={noFLAC} onChange={onChange} /></section>}
+       {on && device.notes?.length > 0 && <ul className="spk-notes">{device.notes.map((n) => <li key={n.kind}>{n.text}{n.kind === 'flac' && (!device.mp3 ? '“无损转 MP3”已关，无损歌照原文件放。' : device.can_mp3 ? '无损歌会自动转成 MP3 再放。' : '曲库服务器（飞牛、Navidrome、Jellyfin、Emby）里的无损歌会请服务器转成 MP3 再放；音乐文件夹里的无损歌，换“换个版本”里的在线 MP3。')}</li>)}</ul>}
+       {onAI && <section className="spk-part"><button className="btn btn-small" type="button" onClick={onAI}>配置这台音箱的 AI 问答</button></section>}
+diff --git a/web/src/pages/Say.tsx b/web/src/pages/Say.tsx
+index 4af1d8d..63ffcd8 100644
+--- a/web/src/pages/Say.tsx
++++ b/web/src/pages/Say.tsx
+@@ -338,7 +338,7 @@ export function Say({ navigate }: { navigate: (p: Place) => void }) {
+               {way.parts.map((x, n) => <span key={n} className={x.role ? `part part-${x.role === '口令' ? 'verb' : 'name'}` : 'part'}>{x.text}{x.role && <small>{x.role}</small>}</span>)}
+             </h1>
+             <p className="by" aria-live="polite">
+-              {shown?.error ?? (r ? (r.decision === 'native' ? <>交给小爱：{r.reason}</> : <>{stopLabel[r.source ?? 'library']}会放 <b>{r.title}</b>　{r.artist}</>) : way.note)}
++              {shown?.error ?? (r ? (r.decision === 'native' ? (r.strict ? <>没找到：{r.reason}</> : <>交给小爱：{r.reason}</>) : <>{stopLabel[r.source ?? 'library']}会放 <b>{r.title}</b>　{r.artist}</>) : way.note)}
+             </p>
+             <div className="say-act"><button className="btn" disabled={busy} onClick={run}>{busy ? <><span className="spinner spinner-tiny" />正在找</> : '看看会放什么'}</button><span className="muted">不会出声</span></div>
+           </div>
+diff --git a/web/src/pages/settings.css b/web/src/pages/settings.css
+index 8a7bdf8..e4ddb8f 100644
+--- a/web/src/pages/settings.css
++++ b/web/src/pages/settings.css
+@@ -378,3 +378,9 @@
+   .folder-toolbar > .btn { padding-inline: 10px; }
+   .folder-meta { column-gap: 12px; }
+ }
++
++/* 落雪音源：脚本目录和 Node 路径 */
++.lx-paths { display: grid; gap: 10px; min-width: min(100%, 300px); }
++.lx-paths .field { display: grid; gap: 6px; margin: 0; }
++.lx-paths .field span { font-size: 13px; color: var(--ink3); }
++.lx-paths .btn { justify-self: start; }
+diff --git a/web/src/route.ts b/web/src/route.ts
+index c5566d9..84fd48e 100644
+--- a/web/src/route.ts
++++ b/web/src/route.ts
+@@ -1,7 +1,7 @@
+ import type { Candidate, Layer, LayerName, LayerState, Route, RunOutcome, TakeoverRun } from './api';
+ 
+ export const stops: LayerName[] = ['library', 'kuwo', 'kugou', 'migu', 'netease', 'xiaomi'];
+-const builtIn: Record<string, string> = { library: '曲库', kuwo: '酷我', kugou: '酷狗', migu: '咪咕', netease: '网易云', xiaomi: '小爱' };
++const builtIn: Record<string, string> = { library: '曲库', kuwo: '酷我', kugou: '酷狗', migu: '咪咕', netease: '网易云', xiaomi: '小爱', luoxue: '落雪' };
+ /** Names of the music servers people added, learnt from whatever lists the platforms. */
+ const named: Record<string, string> = {};
+ /** The software each of those servers runs, for its logo: navidrome, gonic… */
+@@ -21,7 +21,7 @@ export const isServer = (name: string) => name.startsWith('subsonic-');
+ /** What a platform is called: built in, or the name given to a server. */
+ export const stopLabel = new Proxy(builtIn, {
+   get: (t, k) => typeof k !== 'string' ? undefined : t[k] ?? named[k] ?? (isServer(k) ? '我的服务器' : k),
+-}) as Record<LayerName, string>;
++}) as Record<string, string>;
+ 
+ const stateLabel: Record<LayerState, string> = {
+   hit: '有', miss: '没有', ambiguous: '同名', restricted: '会员', error: '出错', timeout: '超时', disabled: '已关', open: '暂停', skipped: '', asking: '在问',
+diff --git a/web/src/story.ts b/web/src/story.ts
+index b317ceb..aeef096 100644
+--- a/web/src/story.ts
++++ b/web/src/story.ts
+@@ -69,7 +69,7 @@ export function phase(s: Story, t: number): string {
+     if (v.some((x) => x.layer?.opinion)) return '曲库里有同名歌，正在问原唱是谁';
+     return v.length && s.visits.length ? `正在问${v.map((x) => stopLabel[x.name]).join('和')}` : '正在想';
+   }
+-  if (s.route?.decision === 'native') return s.route.reason || '交给小爱';
++  if (s.route?.decision === 'native') return s.route.strict ? (s.route.reason || '没找到') : (s.route.reason || '交给小爱');
+   if (!s.run) return s.note || (s.route?.preview ? '只观察，没有出声' : s.open ? '准备音频' : '没有接管');
+   const done = (s.run.steps ?? []).filter((x) => s.run!.started_ms + x.at_ms <= t).map((x) => x.step);
+   const last = s.open ? s.player?.phase : undefined;
