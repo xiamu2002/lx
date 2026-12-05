@@ -27,9 +27,9 @@ index 9305a32..81b4e31 100644
  	// Online songs once shown stay playable by their key: across restarts, and long after the search.
  	sources.Remember = func(songs map[string]online.Saved) {
  		rows := make(map[string]string, len(songs))
-@@ -703,1 +713,1 @@ func serve() error {
+@@ -703,1 +714,1 @@ func serve() error {
 -		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
-+		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, LX: lxm, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,,
++		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, LX: lxm, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
 diff --git a/internal/api/api.go b/internal/api/api.go
 index 8e6cc59..7a2b22c 100644
 --- a/internal/api/api.go
