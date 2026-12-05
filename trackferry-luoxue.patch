@@ -28,8 +28,8 @@ index 9305a32..81b4e31 100644
  	sources.Remember = func(songs map[string]online.Saved) {
  		rows := make(map[string]string, len(songs))
 @@ -700,1 +700,1 @@ func serve() error {
--				Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
-+				Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, LX: lxm, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
+-		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
++		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, LX: lxm, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,,
 diff --git a/internal/api/api.go b/internal/api/api.go
 index 8e6cc59..7a2b22c 100644
 --- a/internal/api/api.go
@@ -43,9 +43,9 @@ index 8e6cc59..7a2b22c 100644
  	"trackferry/internal/online"
  	"trackferry/internal/routing"
 @@ -83,2 +83,3 @@ type Options struct {
- 	Router        *routing.Router
-+	LX            *lx.Manager // 落雪音源 scripts, as a fallback address keeper
- 	Lists         *lists.Service    // nil: no favourites or playlists
+ 	Router                        *routing.Router
++	LX                            *lx.Manager // 落雪音源 scripts, as a fallback address keeper
+ 	Lists                         *lists.Service    // nil: no favourites or playlists
 @@ -378,6 +380,10 @@ func (s *Server) Handler() http.Handler {
  			authed("PUT /api/comments/settings", s.commentsSave)
  		}
