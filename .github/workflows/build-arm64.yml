@@ -110,3 +110,5 @@ jobs:
 # Rebuild using exact upstream line numbers.
 
 # Rebuild after updating strict story hunk line for v1.18.
+
+# Rebuild after fixing patch section boundary.
