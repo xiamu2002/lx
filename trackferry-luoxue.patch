@@ -1756,7 +1756,7 @@ diff --git a/internal/api/api.go b/internal/api/api.go
 diff --git a/internal/api/api.go b/internal/api/api.go
 --- a/internal/api/api.go
 +++ b/internal/api/api.go
-@@ -379,6 +379,7 @@
+@@ -379,5 +379,6 @@
  		authed("GET /api/charts", s.charts)
  		authed("GET /api/charts/{platform}", s.chartsOf)
  		authed("POST /api/charts/{platform}/{key}/save", s.chartSave)
