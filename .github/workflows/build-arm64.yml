@@ -108,3 +108,5 @@ jobs:
 # Retry with explicit context lines.
 
 # Rebuild using exact upstream line numbers.
+
+# Rebuild after updating strict story hunk line for v1.18.
