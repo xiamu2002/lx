@@ -1752,3 +1752,11 @@ diff --git a/internal/api/api.go b/internal/api/api.go
  	Netease                       *online.Netease   // nil: no 网易云 login
 +	LX                            *lx.Manager       // optional 落雪 full-address fallback
  	Hooks                         *hooks.Service    // nil: no event push
+
+@@ -379,6 +381,7 @@
+ 		authed("GET /api/charts", s.charts)
+ 		authed("GET /api/charts/{platform}", s.chartsOf)
+ 		authed("POST /api/charts/{platform}/{key}/save", s.chartSave)
++		authed("PUT /api/sources/luoxue", s.lxSave)
+ 		authed("PATCH /api/sources/{name}", s.sourceUpdate)
+ 		if s.Subsonic != nil {
