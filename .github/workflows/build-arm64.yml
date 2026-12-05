@@ -1,9 +1,9 @@
-name: TrackFerry 1.17.0 ARM64 + Luoxue
+name: TrackFerry 1.18.0 ARM64 + Luoxue
 
 on:
   push:
     branches:
-      - trackferry-arm64-build
+      - trackferry-v1.18-arm64
 
 permissions:
   contents: read
@@ -16,11 +16,11 @@ jobs:
       - name: Checkout build workspace
         uses: actions/checkout@v4
 
-      - name: Checkout official TrackFerry v1.17.0
+      - name: Checkout official TrackFerry v1.18.0
         uses: actions/checkout@v4
         with:
           repository: madrays/trackferry
-          ref: v1.17.0
+          ref: v1.18.0
           path: upstream
 
       - name: Set up Node.js
@@ -40,10 +40,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(tr -d '[:space:]' < upstream/VERSION)" = "1.17.0"
+          test "$(tr -d '[:space:]' < upstream/VERSION)" = "1.18.0"
           git -C upstream apply --check ../trackferry-luoxue.patch
           git -C upstream apply ../trackferry-luoxue.patch
-          echo "Patch applied to official v1.17.0 source."
+          echo "Patch applied to official v1.18.0 source."
 
       - name: Build web assets and run frontend tests
         working-directory: upstream/web
@@ -70,18 +70,30 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ../dist
-          go build -trimpath -ldflags '-s -w -X main.version=1.17.0 -X main.commit=luoxue -X main.repo=madrays/trackferry' -o ../dist/trackferry-arm64-luoxue ./cmd/trackferry
+          go build -trimpath -ldflags '-s -w -X main.version=1.18.0 -X main.commit=luoxue -X main.repo=madrays/trackferry' -o ../dist/trackferry-arm64-luoxue ./cmd/trackferry
           chmod 755 ../dist/trackferry-arm64-luoxue
           file ../dist/trackferry-arm64-luoxue
           readelf -h ../dist/trackferry-arm64-luoxue | grep -E 'Class:|Machine:'
           sha256sum ../dist/trackferry-arm64-luoxue > ../dist/SHA256SUMS.txt
-          cp ../deploy-arm64.sh ../dist/
-          cp ../README-build.txt ../dist/README.txt
-
+          cat > ../dist/README.txt <<'EOF'
+          TrackFerry 1.18.0 ARM64 + 落雪备用取址
+          
+          基于官方 madrays/trackferry v1.18.0 和随包构建的 trackferry-luoxue.patch。
+          目标平台：Linux ARM64 / AArch64（包括 RK3566）。
+          
+          重要：
+          - 这是可执行主程序，不是 FPK 安装包。
+          - 不要直接覆盖 NAS 上现有程序；先确认应用目录、启动方式、运行用户并备份。
+          - 落雪只作为播放地址备用解析，不参与搜索。
+          - 启用落雪脚本需要 Node.js 运行环境；可在 TrackFerry 设置页填写 node 可执行文件完整路径。
+          - 落雪脚本目录需要包含可用的 LX Music 自定义音源 .js 文件。
+          - 当前构建已做补丁应用检查、前端测试、Go 测试和 ARM64 ELF 检查；尚未在 RK3566 飞牛实机验证。
+          EOF
+          
       - name: Upload ARM64 binary
         uses: actions/upload-artifact@v4
         with:
-          name: trackferry-1.17.0-luoxue-linux-arm64
+          name: trackferry-1.18.0-luoxue-linux-arm64
           path: dist/
           if-no-files-found: error
           retention-days: 30
