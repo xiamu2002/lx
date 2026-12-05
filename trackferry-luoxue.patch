@@ -1744,13 +1744,13 @@ diff --git a/internal/api/api.go b/internal/api/api.go
 index 0000000..0000000 100644
 --- a/internal/api/api.go
 +++ b/internal/api/api.go
-@@ -29,6 +29,7 @@ import (
+@@ -1,4 +1,5 @@
  	"trackferry/internal/library"
  	"trackferry/internal/lists"
 +	"trackferry/internal/lx"
  	"trackferry/internal/live"
  	"trackferry/internal/observe"
-@@ -79,6 +80,7 @@ type Options struct {
+@@ -1,2 +1,3 @@
  	Netease                       *online.Netease   // nil: no 网易云 login
 +	LX                            *lx.Manager       // optional 落雪 full-address fallback
  	Hooks                         *hooks.Service    // nil: no event push
