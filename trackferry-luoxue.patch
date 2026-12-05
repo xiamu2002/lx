@@ -497,7 +497,8 @@ index 0000000..29fd2ad
 +  const attempts = eligible.map(async (s) => {
 +    try {
 +      const out = await withTimeout(
-+        Promise.resolve(s.request({ source, action: 'musicUrl', info: { type, musicInfo: info } })),+        RESOLVE_TIMEOUT,
++        Promise.resolve(s.request({ source, action: 'musicUrl', info: { type, musicInfo: info } })),
++        RESOLVE_TIMEOUT,
 +        s.name + ' 取地址'
 +      );
 +      const url = pickURL(out);
@@ -996,7 +997,8 @@ index 0000000..74cdbfe
 +	}
 +	m.log.Info("落雪音源　取到地址", "脚本", out.Script, "歌", c.Title, "音源", c.Source)
 +	return out.URL, nil
-+}+
++}
++
 +func platform(source string) string {
 +	switch source {
 +	case "kuwo":
@@ -1495,7 +1497,8 @@ index 838502e..17f8f9d 100644
 +	bg := context.WithoutCancel(ctx)
 +	_ = e.sp.PlayerOp(bg, dev, "stop")
 +	if err := e.sleep(ctx, 2500*time.Millisecond); err != nil {
-+		restore()+		return err
++		restore()
++		return err
 +	}
 +	_ = e.sp.PlayerOp(bg, dev, "stop")
 +	restore()
