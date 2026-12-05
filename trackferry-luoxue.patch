@@ -1739,3 +1739,18 @@ index b317ceb..aeef096 100644
    if (!s.run) return s.note || (s.route?.preview ? '只观察，没有出声' : s.open ? '准备音频' : '没有接管');
    const done = (s.run.steps ?? []).filter((x) => s.run!.started_ms + x.at_ms <= t).map((x) => x.step);
    const last = s.open ? s.player?.phase : undefined;
+
+diff --git a/internal/api/api.go b/internal/api/api.go
+index 0000000..0000000 100644
+--- a/internal/api/api.go
++++ b/internal/api/api.go
+@@ -29,6 +29,7 @@ import (
+ 	"trackferry/internal/library"
+ 	"trackferry/internal/lists"
++	"trackferry/internal/lx"
+ 	"trackferry/internal/live"
+ 	"trackferry/internal/observe"
+@@ -79,6 +80,7 @@ type Options struct {
+ 	Netease                       *online.Netease   // nil: no 网易云 login
++	LX                            *lx.Manager       // optional 落雪 full-address fallback
+ 	Hooks                         *hooks.Service    // nil: no event push
