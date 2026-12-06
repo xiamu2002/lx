@@ -10,12 +10,12 @@ fail() { echo "错误：$*" >&2; exit 1; }
 file "$BIN" | grep -q 'ELF 64-bit.*ARM aarch64' || fail "程序不是 Linux ARM64 ELF"
 [ -f "$TARGET" ] || fail "找不到飞牛现有程序：$TARGET"
 id trackferry >/dev/null 2>&1 || fail "系统中不存在 trackferry 运行用户"
-if pgrep -f "^$\{TARGET//./\\.}([[:space:]]|$)" >/dev/null 2>&1; then
+if pgrep -f "^${TARGET//./\\.}([[:space:]]|$)" >/dev/null 2>&1; then
   fail "TrackFerry 仍在运行。请先在飞牛软件中心停止 TrackFerry，再执行本脚本。"
 fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP="$\{TARGET}.backup-lxapi-$\{STAMP}"
-TMP="$\{TARGET}.new.$$"
+BACKUP="${TARGET}.backup-lxapi-${STAMP}"
+TMP="${TARGET}.new.$$"
 cleanup() { rm -f "$TMP"; }
 trap cleanup EXIT
 cp -a "$TARGET" "$BACKUP"
