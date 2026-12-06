@@ -37,14 +37,123 @@ jobs:
           go-version: '1.27.3'
           cache-dependency-path: upstream/go.sum
 
-      - name: Verify and apply Luoxue patch
+      - name: Verify and apply original Luoxue patch
         shell: bash
         run: |
           set -euo pipefail
           test "$(tr -d '[:space:]' < upstream/VERSION)" = "1.18.0"
           git -C upstream apply --check ../trackferry-luoxue.patch
           git -C upstream apply ../trackferry-luoxue.patch
-          echo "Patch applied to official v1.18.0 source."
+
+      - name: Complete LX Music host API compatibility and integration-test it
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("internal/lx/bridge.js")
+          s = p.read_text()
+          s = s.replace("    URLSearchParams,\n    AbortController,", "    URLSearchParams,\n    FormData,\n    Blob,\n    AbortController,")
+          start = s.index("function lxRequest(target, options, callback) {")
+          end = s.index("\nfunction makeUtils()", start)
+          replacement = r"""function lxRequest(target, options, callback) {
+            options = options || {};
+            let settled = false;
+            let timer = null;
+            const done = (err, resp, body) => {
+              if (settled) return;
+              settled = true;
+              if (timer) clearTimeout(timer);
+              callback(err, resp, body);
+            };
+            const method = (options.method || 'GET').toUpperCase();
+
+            // LX Music documents formData as a supported request option. Use Node's
+            // fetch/FormData implementation so multipart boundaries and redirects work.
+            if (options.formData !== undefined && options.formData !== null) {
+              const controller = new AbortController();
+              let form = options.formData;
+              if (!(form instanceof FormData)) {
+                const converted = new FormData();
+                for (const [key, raw] of Object.entries(form || {})) {
+                  const values = Array.isArray(raw) ? raw : [raw];
+                  for (const value of values) {
+                    if (value === undefined || value === null) continue;
+                    if (Buffer.isBuffer(value)) converted.append(key, new Blob([value]));
+                    else if (typeof value === 'object') converted.append(key, JSON.stringify(value));
+                    else converted.append(key, String(value));
+                  }
+                }
+                form = converted;
+              }
+              const headers = { ...(options.headers || {}) };
+              // The runtime must generate the multipart Content-Type boundary itself.
+              for (const key of Object.keys(headers)) {
+                if (key.toLowerCase() === 'content-type') delete headers[key];
+                if (key.toLowerCase() === 'content-length') delete headers[key];
+              }
+              timer = setTimeout(() => controller.abort(new Error('请求超时')), options.timeout || 15000);
+              fetch(target, { method, headers, body: form, signal: controller.signal, redirect: 'follow' })
+                .then(async (res) => {
+                  const raw = Buffer.from(await res.arrayBuffer());
+                  const text = raw.toString('utf8');
+                  done(null, {
+                    statusCode: res.status,
+                    headers: Object.fromEntries(res.headers.entries()),
+                    body: text,
+                    raw,
+                    bytes: raw.length,
+                  }, text);
+                })
+                .catch((err) => done(err));
+              return () => controller.abort();
+            }
+
+            let u;
+            try {
+              u = new URL(target);
+            } catch (e) {
+              done(e);
+              return () => {};
+            }
+            const mod = u.protocol === 'https:' ? https : http;
+            const headers = { ...(options.headers || {}) };
+            let body = options.body;
+            if (options.form && typeof options.form === 'object') {
+              body = new URLSearchParams(options.form).toString();
+              if (!headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'application/x-www-form-urlencoded';
+            }
+            if (body !== undefined && body !== null) {
+              if (typeof body !== 'string' && !Buffer.isBuffer(body)) body = JSON.stringify(body);
+              if (!headers['Content-Length'] && !headers['content-length']) headers['Content-Length'] = Buffer.byteLength(body);
+            }
+            const req = mod.request(
+              u,
+              { method, headers, timeout: options.timeout || 15000 },
+              (res) => {
+                const chunks = [];
+                res.on('data', (c) => chunks.push(c));
+                res.on('end', () => {
+                  const raw = Buffer.concat(chunks);
+                  const text = raw.toString('utf8');
+                  done(null, { statusCode: res.statusCode, headers: res.headers, body: text, raw, bytes: raw.length }, text);
+                });
+              }
+            );
+            req.on('timeout', () => req.destroy(new Error('请求超时')));
+            req.on('error', (e) => done(e));
+            if (body !== undefined && body !== null) req.write(body);
+            req.end();
+            return () => {
+              try { req.destroy(); } catch (_) {}
+            };
+          }"""
+          s = s[:start] + replacement + s[end:]
+          p.write_text(s)
+          PY
+          node --check internal/lx/bridge.js
+          node ../.github/scripts/test-lx-bridge.cjs internal/lx/bridge.js
 
       - name: Build web assets and run frontend tests
         working-directory: upstream/web
@@ -71,44 +180,26 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ../dist
-          go build -trimpath -ldflags '-s -w -X main.version=1.18.0 -X main.commit=luoxue -X main.repo=madrays/trackferry' -o ../dist/trackferry-arm64-luoxue ./cmd/trackferry
+          go build -trimpath -ldflags '-s -w -X main.version=1.18.0 -X main.commit=luoxue-formdata -X main.repo=madrays/trackferry' -o ../dist/trackferry-arm64-luoxue ./cmd/trackferry
           chmod 755 ../dist/trackferry-arm64-luoxue
           file ../dist/trackferry-arm64-luoxue
           readelf -h ../dist/trackferry-arm64-luoxue | grep -E 'Class:|Machine:'
           sha256sum ../dist/trackferry-arm64-luoxue > ../dist/SHA256SUMS.txt
           cat > ../dist/README.txt <<'EOF'
-          TrackFerry 1.18.0 ARM64 + 落雪备用取址
-          
-          基于官方 madrays/trackferry v1.18.0 和随包构建的 trackferry-luoxue.patch。
-          目标平台：Linux ARM64 / AArch64（包括 RK3566）。
-          
-          重要：
-          - 这是可执行主程序，不是 FPK 安装包。
-          - 不要直接覆盖 NAS 上现有程序；先确认应用目录、启动方式、运行用户并备份。
-          - 落雪只作为播放地址备用解析，不参与搜索。
-          - 启用落雪脚本需要 Node.js 运行环境；可在 TrackFerry 设置页填写 node 可执行文件完整路径。
-          - 落雪脚本目录需要包含可用的 LX Music 自定义音源 .js 文件。
-          - 当前构建已做补丁应用检查、前端测试、Go 测试和 ARM64 ELF 检查；尚未在 RK3566 飞牛实机验证。
+          TrackFerry 1.18.0 ARM64 + 落雪备用取址（LX formData 兼容修正版）
+
+          基于官方 madrays/trackferry v1.18.0、原始 AMD64 落雪补丁及 LX Music 官方 formData API 兼容修正。
+          目标平台：Linux ARM64 / AArch64（包括 RK3566 飞牛 NAS）。
+
+          已验证：原补丁应用检查、LX 桥接 multipart formData 集成测试、前端测试、Go 测试、ARM64 ELF 架构检查。
+          注意：尚未在用户的 RK3566 NAS 上用其实际 lx-music-source-v8.js 完成真实平台取址测试。
+          这是主程序二进制，不是 FPK 安装包；部署前必须备份原程序。
           EOF
-          
+
       - name: Upload ARM64 binary
         uses: actions/upload-artifact@v4
         with:
-          name: trackferry-1.18.0-luoxue-linux-arm64
+          name: trackferry-1.18.0-luoxue-formdata-linux-arm64
           path: dist/
           if-no-files-found: error
           retention-days: 30
-
-# Rebuild after correcting the API's LX manager wiring.
-
-# Re-run after fixing unified-diff hunk lengths.
-
-# Rebuild after correcting diff context prefixes.
-
-# Retry with explicit context lines.
-
-# Rebuild using exact upstream line numbers.
-
-# Rebuild after updating strict story hunk line for v1.18.
-
-# Rebuild after fixing patch section boundary.
