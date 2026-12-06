@@ -16,6 +16,7 @@ function listen(server) {
 (async () => {
   let multipartType = '';
   let multipartBody = '';
+  const multipartBodies = [];
   const probe = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', chunk => chunks.push(chunk));
@@ -24,6 +25,7 @@ function listen(server) {
       if (req.url === '/form') {
         multipartType = req.headers['content-type'] || '';
         multipartBody = raw.toString('utf8');
+        multipartBodies.push(multipartBody);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ url: 'https://example.com/test-audio.mp3', ok: true }));
       } else if (req.url === '/json') {
@@ -60,7 +62,9 @@ function listen(server) {
     "  }));",
     "  const denied = await new Promise((resolve, reject) => request('http://127.0.0.1:" + probePort + "/denied', {}, (err, resp, body) => err ? reject(err) : resolve({ resp, body })));",
     "  if (denied.resp.statusCode !== 403 || JSON.parse(denied.body).error !== 'forbidden') throw new Error('HTTP error response must be delivered to callback');",
-    "  const [json, form] = await Promise.all([get(), post()]);",
+    "  const json = await get();",
+    "  if (info.type === '320k') throw new Error('member restriction');",
+    "  const form = await post();",
     "  if (!json.ok || form.url !== 'https://example.com/test-audio.mp3') throw new Error('response JSON mismatch');",
     "  return form.url;",
     "});",
@@ -105,7 +109,8 @@ function listen(server) {
     assert.equal(result.url, 'https://example.com/test-audio.mp3');
     assert.match(multipartType, /^multipart\/form-data;\s*boundary=/i);
     assert.match(multipartBody, /name="source"[\s\S]*wy/);
-    assert.match(multipartBody, /name="quality"[\s\S]*320k/);
+    assert.equal(multipartBodies.length, 1, 'fallback should retry with lower quality');
+    assert.match(multipartBodies[0], /name="quality"[\s\S]*128k/);
     assert.match(multipartBody, /name="title"[\s\S]*Test Song/);
     assert.match(stderr, /request start POST http:\/\/127\.0\.0\.1:\d+\/form formData=quality,source,title/);
     assert.match(stderr, /request response POST http:\/\/127\.0\.0\.1:\d+\/form status=200/);
