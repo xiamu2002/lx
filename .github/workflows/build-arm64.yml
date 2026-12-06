@@ -83,11 +83,11 @@ jobs:
               name: err && err.name || 'Error',
               code: err && (err.code || err.cause && err.cause.code) || '',
               message: String(err && err.message || err).slice(0, 500),
-              stack: String(err && err.stack || '').split('\\n').slice(0, 8).join('\\n'),
+              stack: String(err && err.stack || '').split('\n').slice(0, 8).join('\n'),
             });
             const responsePreview = (value) => String(value || '')
               .slice(0, 240)
-              .replace(/("(?:access_token|refresh_token|token|authorization|cookie|password|sign|secret)"\\s*:\\s*)"[^"]*"/gi, '$1"[redacted]"');
+              .replace(/("(?:access_token|refresh_token|token|authorization|cookie|password|sign|secret)"\s*:\s*)"[^"]*"/gi, '$1"[redacted]"');
             log('request start', requestLabel, options.formData != null ? 'formData=' + formKeys.join(',') : 'body=' + (options.body != null || options.form != null));
 
             // LX Music documents formData as a supported request option. Use Node's
