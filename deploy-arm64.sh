@@ -2,7 +2,7 @@
 # 飞牛 fnOS / RK3566 ARM64 专用部署脚本。
 # 先在飞牛软件中心停止 TrackFerry，再执行：sudo ./deploy-arm64.sh [新二进制路径]
 set -euo pipefail
-BIN="\${1:-$(cd "$(dirname "$0")" && pwd)/trackferry-arm64-luoxue}"
+BIN="${1:-$(cd "$(dirname "$0")" && pwd)/trackferry-arm64-luoxue}"
 TARGET="/vol1/@appcenter/trackferry/server/trackferry-arm64"
 fail() { echo "错误：$*" >&2; exit 1; }
 [ "$(uname -m)" = "aarch64" ] || fail "当前设备不是 ARM64：$(uname -m)"
