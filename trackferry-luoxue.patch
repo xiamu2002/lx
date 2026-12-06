@@ -460,6 +460,7 @@ index 0000000..29fd2ad
 +      if (!url) throw new Error('没有返回可播地址');
 +      return { url, script: s.name };
 +    } catch (e) {
++      log('script failed', s.name, 'source=' + source, e && e.stack ? e.stack : String(e));
 +      const msg = s.name + ': ' + String((e && e.message) || e);
 +      errors.push(msg);
 +      throw new Error(msg);
@@ -542,6 +543,7 @@ index 0000000..29fd2ad
 +      lastAt = Date.now();
 +      return sendJSON(res, 200, out);
 +    } catch (e) {
++      log('resolve failed', e && e.stack ? e.stack : String(e));
 +      failed++;
 +      lastMS = Date.now() - started;
 +      lastAt = Date.now();
