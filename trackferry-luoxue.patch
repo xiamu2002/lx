@@ -124,7 +124,7 @@ new file mode 100644
 index 0000000..29fd2ad
 --- /dev/null
 +++ b/internal/lx/bridge.js
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,448 @@
 +#!/usr/bin/env node
 +'use strict';
 +// TrackFerry <-> LX Music custom-source bridge.
