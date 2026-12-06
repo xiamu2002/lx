@@ -107,7 +107,10 @@ function listen(server) {
     assert.match(multipartBody, /name="source"[\s\S]*wy/);
     assert.match(multipartBody, /name="quality"[\s\S]*320k/);
     assert.match(multipartBody, /name="title"[\s\S]*Test Song/);
-    process.stdout.write('LX bridge callback integration passed: callback contract, cancel function, text response body, HTTP status response, multipart formData.\n');
+    assert.match(stderr, /request start POST http:\/\/127\.0\.0\.1:\d+\/form formData=quality,source,title/);
+    assert.match(stderr, /request response POST http:\/\/127\.0\.0\.1:\d+\/form status=200/);
+    assert.match(stderr, /request response GET http:\/\/127\.0\.0\.1:\d+\/denied status=403/);
+    process.stdout.write('LX bridge callback integration passed: callback contract, multipart formData, HTTP errors, and request diagnostics.\n');
   } finally {
     child.kill('SIGTERM');
     probe.close();
