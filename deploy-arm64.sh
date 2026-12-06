@@ -1,26 +1,29 @@
 #!/usr/bin/env bash
-# 在飞牛 NAS 上执行：原位替换现有 TrackFerry 程序，保留数据目录和原文件名。
+# 飞牛 fnOS / RK3566 ARM64 专用部署脚本。
+# 先在飞牛软件中心停止 TrackFerry，再执行：sudo ./deploy-arm64.sh [新二进制路径]
 set -euo pipefail
-BIN="${1:-}"
-TARGET="/vol3/@appcenter/trackferry/server/trackferry-amd64"
-fail(){ echo "错误：$*" >&2; exit 1; }
+BIN="\${1:-$(cd "$(dirname "$0")" && pwd)/trackferry-arm64-luoxue}"
+TARGET="/vol1/@appcenter/trackferry/server/trackferry-arm64"
+fail() { echo "错误：$*" >&2; exit 1; }
 [ "$(uname -m)" = "aarch64" ] || fail "当前设备不是 ARM64：$(uname -m)"
-[ -n "$BIN" ] && [ -s "$BIN" ] || fail "用法：sudo $0 /path/to/trackferry-arm64-luoxue"
-file "$BIN" | grep -qiE 'ELF 64-bit.*ARM aarch64' || fail "文件不是 Linux ARM64 ELF"
-[ -x "$TARGET" ] || fail "找不到现有程序：$TARGET"
-command -v trim-cli >/dev/null || fail "找不到 trim-cli，请先确认飞牛应用服务管理命令"
-STAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP="${TARGET}.official-${STAMP}"
-echo "停止 TrackFerry"
-trim-cli app stop trackferry --yes
-cp -a "$TARGET" "$BACKUP"
-install -o trackferry -g trackferry -m 755 "$BIN" "$TARGET"
-if ! "$TARGET" version; then
-  echo "新程序版本检查失败，恢复备份" >&2
-  cp -a "$BACKUP" "$TARGET"
-  trim-cli app start trackferry --yes || true
-  exit 1
+[ -s "$BIN" ] || fail "找不到 ARM64 程序：$BIN"
+file "$BIN" | grep -q 'ELF 64-bit.*ARM aarch64' || fail "程序不是 Linux ARM64 ELF"
+[ -f "$TARGET" ] || fail "找不到飞牛现有程序：$TARGET"
+id trackferry >/dev/null 2>&1 || fail "系统中不存在 trackferry 运行用户"
+if pgrep -f "^$\{TARGET//./\\.}([[:space:]]|$)" >/dev/null 2>&1; then
+  fail "TrackFerry 仍在运行。请先在飞牛软件中心停止 TrackFerry，再执行本脚本。"
 fi
-trim-cli app start trackferry --yes
-echo "替换完成。旧程序备份：$BACKUP"
-echo "数据目录及 lx.json、落雪脚本、数据库均未改动。"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP="$\{TARGET}.backup-lxapi-$\{STAMP}"
+TMP="$\{TARGET}.new.$$"
+cleanup() { rm -f "$TMP"; }
+trap cleanup EXIT
+cp -a "$TARGET" "$BACKUP"
+install -o trackferry -g trackferry -m 755 "$BIN" "$TMP"
+"$TMP" version >/dev/null || fail "新程序版本自检失败；原程序未替换"
+mv -f "$TMP" "$TARGET"
+trap - EXIT
+echo "更新完成：$TARGET"
+echo "旧程序备份：$BACKUP"
+echo "数据目录、数据库、lx.json 和落雪脚本均未修改。"
+echo "现在请回到飞牛软件中心启动 TrackFerry。"
