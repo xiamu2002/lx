@@ -124,7 +124,7 @@ new file mode 100644
 index 0000000..29fd2ad
 --- /dev/null
 +++ b/internal/lx/bridge.js
-@@ -0,0 +1,448 @@
+@@ -0,0 +1,463 @@
 +#!/usr/bin/env node
 +'use strict';
 +// TrackFerry <-> LX Music custom-source bridge.
@@ -213,7 +213,16 @@ index 0000000..29fd2ad
 +  const method = (options.method || 'GET').toUpperCase();
 +  const headers = { ...(options.headers || {}) };
 +  let body = options.body;
-+  if (options.form && typeof options.form === 'object') {
++  if (options.formData && typeof options.formData === 'object') {
++    const boundary = '----LXBridge' + crypto.randomBytes(12).toString('hex');
++    const parts = [];
++    for (const [key, value] of Object.entries(options.formData)) {
++      parts.push('--' + boundary + '\r\nContent-Disposition: form-data; name="' + String(key).replace(/"/g, '') + '"\r\n\r\n' + String(value == null ? '' : value) + '\r\n');
++    }
++    parts.push('--' + boundary + '--\r\n');
++    body = parts.join('');
++    if (!headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'multipart/form-data; boundary=' + boundary;
++  } else if (options.form && typeof options.form === 'object') {
 +    body = new URLSearchParams(options.form).toString();
 +    if (!headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'application/x-www-form-urlencoded';
 +  }
@@ -221,6 +230,7 @@ index 0000000..29fd2ad
 +    if (typeof body !== 'string' && !Buffer.isBuffer(body)) body = JSON.stringify(body);
 +    if (!headers['Content-Length'] && !headers['content-length']) headers['Content-Length'] = Buffer.byteLength(body);
 +  }
++  log('request start', method, u.href, options.formData ? 'formData=' + Object.keys(options.formData).sort().join(',') : 'body=' + Boolean(body));
 +  const req = mod.request(
 +    u,
 +    { method, headers, timeout: options.timeout || 15000 },
@@ -230,6 +240,7 @@ index 0000000..29fd2ad
 +      res.on('end', () => {
 +        const raw = Buffer.concat(chunks);
 +        const text = raw.toString('utf8');
++        log('request response', method, u.href, 'status=' + res.statusCode, 'content-type=' + (res.headers['content-type'] || ''), 'bytes=' + raw.length, 'body=' + text.slice(0, 160).replace(/\s+/g, ' '));
 +        done(null, { statusCode: res.statusCode, headers: res.headers, body: text, raw, bytes: raw.length }, text);
 +      });
 +    }
@@ -439,7 +450,9 @@ index 0000000..29fd2ad
 +  const source = String(body.source);
 +  const info = musicInfo(body);
 +  const want = String(body.quality || '320k');
-+  const type = qualityFor(source, want);
++  const entry = scripts.find((s) => s.ready && s.sources[source]);
++  const declared = (entry && entry.sources[source] && entry.sources[source].qualitys) || [];
++  const types = [...new Set([want, ...(want === '320k' ? ['128k'] : []), ...declared])];
 +  const eligible = scripts.filter((s) => {
 +    if (!s.ready || !s.request || !s.sources[source]) return false;
 +    const acts = (s.sources[source] && s.sources[source].actions) || ['musicUrl'];
@@ -447,30 +460,32 @@ index 0000000..29fd2ad
 +  });
 +  if (!eligible.length) throw new Error('没有支持 ' + source + ' 的落雪脚本');
 +  const errors = [];
-+  // Ask every script at once: they hit different upstreams, and a slow or broken one must
-+  // not hold the song behind the others.
-+  const attempts = eligible.map(async (s) => {
-+    try {
-+      const out = await withTimeout(
-+        Promise.resolve(s.request({ source, action: 'musicUrl', info: { type, musicInfo: info } })),
-+        RESOLVE_TIMEOUT,
-+        s.name + ' 取地址'
-+      );
-+      const url = pickURL(out);
-+      if (!url) throw new Error('没有返回可播地址');
-+      return { url, script: s.name };
-+    } catch (e) {
-+      log('script failed', s.name, 'source=' + source, e && e.stack ? e.stack : String(e));
-+      const msg = s.name + ': ' + String((e && e.message) || e);
-+      errors.push(msg);
-+      throw new Error(msg);
++  for (const s of eligible) {
++    for (const type of types) {
++      let last;
++      // 502/网关瞬时错误常被音源脚本折叠成 unknow error；网易云地址请求额外重试一次。
++      const retries = source === 'wy' ? 2 : 1;
++      for (let n = 0; n < retries; n++) {
++        try {
++          log('resolve attempt', 'source=' + source, 'script=' + s.name, 'quality=' + type, 'try=' + (n + 1));
++          const out = await withTimeout(
++            Promise.resolve(s.request({ source, action: 'musicUrl', info: { type, musicInfo: info } })),
++            RESOLVE_TIMEOUT,
++            s.name + ' 取地址'
++          );
++          const url = pickURL(out);
++          if (!url) throw new Error('没有返回可播地址');
++          return { url, script: s.name, quality: type };
++        } catch (e) {
++          last = e;
++          log('script failed', s.name, 'source=' + source, 'quality=' + type, e && e.stack ? e.stack : String(e));
++          if (n + 1 < retries) await new Promise((resolve) => setTimeout(resolve, 650));
++        }
++      }
++      errors.push(s.name + ' [' + type + ']: ' + String((last && last.message) || last));
 +    }
-+  });
-+  try {
-+    return await Promise.any(attempts);
-+  } catch (_) {
-+    throw new Error(errors.join(' | '));
 +  }
++  throw new Error(errors.join(' | '));
 +}
 +
 +function health() {
