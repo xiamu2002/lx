@@ -227,7 +227,16 @@ jobs:
           已验证：原补丁应用检查、LX 桥接 multipart formData 集成测试、前端测试、Go 测试、ARM64 ELF 架构检查。
           注意：尚未在用户的 RK3566 NAS 上用其实际 lx-music-source-v8.js 完成真实平台取址测试。
           这是主程序二进制，不是 FPK 安装包；部署前必须备份原程序。
+          
+          部署方式：
+          1. 解压本压缩包，将 deploy-arm64.sh 与 trackferry-arm64-luoxue 放在同一目录。
+          2. 在飞牛软件中心停止 TrackFerry。
+          3. 执行：sudo ./deploy-arm64.sh ./trackferry-arm64-luoxue
+          4. 部署完成后回到软件中心启动 TrackFerry。
+          脚本会先备份旧程序并进行新程序版本自检，不会修改数据目录、数据库、lx.json 或落雪脚本。
           EOF
+          cp ../deploy-arm64.sh ../dist/deploy-arm64.sh
+          chmod 755 ../dist/deploy-arm64.sh
 
       - name: Upload ARM64 binary
         uses: actions/upload-artifact@v4
